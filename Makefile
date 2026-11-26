@@ -1,6 +1,7 @@
 ODIN ?= odin
 BUILD_DIR ?= build
-OUT ?= $(BUILD_DIR)/odawg
+EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
+OUT ?= $(BUILD_DIR)/odawg$(EXE)
 FLAGS ?= -collection:deps=..
 
 build:
@@ -16,7 +17,7 @@ PACKAGES := tempo theory dsp device analyze assets spec song render check tests/
 test:
 	@mkdir -p $(BUILD_DIR)
 	@for pkg in $(PACKAGES); do \
-		$(ODIN) test $$pkg $(FLAGS) -o:speed -out:$(BUILD_DIR)/test_$$(echo $$pkg | tr / _) || exit 1; \
+		$(ODIN) test $$pkg $(FLAGS) -o:speed -out:$(BUILD_DIR)/test_$$(echo $$pkg | tr / _)$(EXE) || exit 1; \
 	done
 
 # -vet -strict-style over every package (its tests too) and both tools, the
