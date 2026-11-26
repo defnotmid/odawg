@@ -113,14 +113,13 @@ song_file :: proc(d: ^Declaring, from: ^spec.Spec, path: string) -> (f: Song_Fil
 	}
 	rest := path[slash + 1:]
 	// what a source's file is called comes from shared data (a style's
-	// zones, an SFZ, the pins): never a path out of its folder
-	dir := source_dir(d.root, src)
-	f = {url = url_join(src.url, rest)}
-	f.path, _ = filepath.join({dir, rest}, context.temp_allocator)
-	if !spec.plain_path(rest) || !strings.has_prefix(f.path, strings.concatenate({dir, "/"}, context.temp_allocator)) {
+	// zones, an SFZ, the pins): a plain path, so never one out of its folder
+	if !spec.plain_path(rest) {
 		base.report(d.findings, "bad_value", .Error, path, "%s: a source's file is a plain path inside it (no .., \\, drive or leading /); not fetched", path)
 		return {}, false
 	}
+	f = {url = url_join(src.url, rest)}
+	f.path, _ = filepath.join({source_dir(d.root, src), rest}, context.temp_allocator)
 	for p in read.pins {
 		if p.path == rest {
 			f.sha256, f.size = p.sha256, p.size
@@ -269,7 +268,7 @@ pins_update :: proc(bank: ^device.Bank, s: ^spec.Spec, host: ^Bank_Host, finding
 			base.report(findings, "bad_value", .Error, r.name, "source %s: its pins %s are outside the song's folder; not written", r.name, r.pins_path)
 			continue
 		}
-		dir := strings.concatenate({source_dir(root, &r.source), "/"}, context.temp_allocator)
+		dir := strings.concatenate({source_dir(root, &r.source), filepath.SEPARATOR_STRING}, context.temp_allocator)
 		old, _ := host_text(host, r.pins_path)
 		rows := make([dynamic]Pin_Row, context.temp_allocator)
 		for row in pins_from_text(old) {
@@ -282,7 +281,8 @@ pins_update :: proc(bank: ^device.Bank, s: ^spec.Spec, host: ^Bank_Host, finding
 			if f.url == "" || f.sha256 == "" || !strings.has_prefix(f.path, dir) {
 				continue
 			}
-			rel := f.path[len(dir):]
+			// a pin's path is `/` separated on every system
+			rel, _ := filepath.replace_separators(f.path[len(dir):], '/', context.temp_allocator)
 			known := false
 			for x in rows {
 				known ||= x.path == rel

@@ -1,6 +1,6 @@
 package odawg_assets
 
-import "core:path/filepath"
+import "core:path/slashpath"
 import "core:strings"
 import base "../base"
 import device "../device"
@@ -68,7 +68,7 @@ declare_sfz :: proc(bank: ^device.Bank, ref: spec.Asset_Ref, d: ^Declaring) -> b
 	if ref.from != nil {
 		spec.spec_add_sfz(ref.from, key, texts)
 	}
-	folder := filepath.dir(key)
+	folder := slashpath.dir(key, context.temp_allocator)
 	// a source's SFZ plays that source's files only
 	inside := ""
 	if f.url != "" {
@@ -82,7 +82,7 @@ declare_sfz :: proc(bank: ^device.Bank, ref: spec.Asset_Ref, d: ^Declaring) -> b
 			continue
 		}
 		sample, _ = strings.replace_all(sample, "\\", "/", context.temp_allocator)
-		p, _ := filepath.join({folder, s.regions[r].default_path, sample}, context.temp_allocator)
+		p := slashpath.join({folder, s.regions[r].default_path, sample}, context.temp_allocator)
 		if inside != "" && !strings.has_prefix(p, inside) {
 			base.report(d.findings, "bad_value", .Error, key, "%s: sample %s is outside its source; not fetched", key, sample)
 			return false

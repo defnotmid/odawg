@@ -9,6 +9,7 @@ package odawg_spec
 import "core:encoding/json"
 import "core:fmt"
 import "core:path/filepath"
+import "core:path/slashpath"
 import "core:strings"
 import base "../base"
 import device "../device"
@@ -185,7 +186,8 @@ Source_Spec :: struct {
 }
 
 // Where a path `s` writes is: a source's file as written (its first part
-// the source), else in s.folder.
+// the source), else in s.folder. A song's path, `/` separated on every
+// system (the host joins it to its folder).
 path_from :: proc(s: ^Spec, path: string, allocator := context.temp_allocator) -> string {
 	if s == nil || s.folder == "" || filepath.is_abs(path) {
 		return path
@@ -197,8 +199,7 @@ path_from :: proc(s: ^Spec, path: string, allocator := context.temp_allocator) -
 	if src, _ := source_from_name(s, first); src != nil {
 		return path
 	}
-	p, _ := filepath.join({s.folder, path}, allocator)
-	return p
+	return slashpath.join({s.folder, path}, allocator)
 }
 
 // Whether a path from shared data (a style's zones, an SFZ, pins) stays
@@ -226,7 +227,7 @@ plain_path :: proc(path: string) -> bool {
 // a / or ending .json), else the song's ("").
 style_folder :: proc(name: string) -> string {
 	if strings.contains(name, "/") || strings.has_suffix(name, ".json") {
-		return filepath.dir(name)
+		return slashpath.dir(name)
 	}
 	return ""
 }

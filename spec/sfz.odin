@@ -2,7 +2,7 @@ package odawg_spec
 
 import "base:runtime"
 import "core:math"
-import "core:path/filepath"
+import "core:path/slashpath"
 import "core:strconv"
 import "core:strings"
 import base "../base"
@@ -312,7 +312,7 @@ sfz_read :: proc(out: ^Sfz, path, text: string, texts: map[string]string, alloca
 	for k in 0 ..< 128 {
 		out.cc[k] = sfz_cc_default(k)
 	}
-	r := Sfz_Reader{out = out, texts = texts, folder = filepath.dir(path)}
+	r := Sfz_Reader{out = out, texts = texts, folder = slashpath.dir(path)}
 	r.defines = make(map[string]string, context.temp_allocator)
 	for &l in r.levels {
 		l = make([dynamic]Sfz_Opcode, context.temp_allocator)
@@ -404,7 +404,7 @@ sfz_file :: proc(r: ^Sfz_Reader, path, text: string, depth: int) {
 				name, line = sfz_token(rest)
 			}
 			name, _ = strings.replace_all(name, "\\", "/", context.temp_allocator)
-			full, _ := filepath.join({r.folder, name}, context.temp_allocator)
+			full := slashpath.join({r.folder, name}, context.temp_allocator)
 			if depth > 16 {
 				continue
 			}

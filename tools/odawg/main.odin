@@ -719,8 +719,10 @@ run_sfz_check :: proc(a: ^Args) -> bool {
 				}
 				return
 			}
+			// `/` separated, as an SFZ's includes are read (spec.sfz_read)
 			if strings.has_suffix(strings.to_lower(path, context.temp_allocator), ".sfz") {
-				append(out, strings.clone(path))
+				p, _ := filepath.replace_separators(path, '/', context.allocator)
+				append(out, p)
 			}
 		}
 		collect(p, &paths)
@@ -735,12 +737,10 @@ run_sfz_check :: proc(a: ^Args) -> bool {
 		if err != nil {
 			continue
 		}
-		folder := filepath.dir(path)
 		for line in strings.split_lines(string(text), context.temp_allocator) {
 			t := strings.trim_space(line)
 			if strings.has_prefix(t, "#include") {
 				name, _ := strings.replace_all(strings.trim(strings.trim_space(t[len("#include"):]), "\""), "\\", "/", context.temp_allocator)
-				_ = folder
 				append(&included, strings.clone(strings.trim_left(name, "./")))
 			}
 		}
