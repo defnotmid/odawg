@@ -354,16 +354,18 @@ test_load_set :: proc(t: ^testing.T) {
 	testing.expect(t, device.zone_for(&bank, set, 40, 100, 3) >= 0)
 }
 
-// Offline (no proxy answers): a register's set not on disk is declared (a
-// song can compose against it) but its files can't be had, one finding for
-// the set, not a crash. (An unknown name: test_style_plays_song_set's lost part.)
+// A register's set not on disk is declared (a song can compose against
+// it) but its files can't be had, one finding for the set, not a crash.
+// The data folder is a file, so nothing can be saved there: the files
+// can't be had before any is asked for, on every system (a proxy given in
+// the environment is curl's, not WinHTTP's). (An unknown name:
+// test_style_plays_song_set's lost part.)
 @(test)
 test_bank_offline :: proc(t: ^testing.T) {
 	root := temp_root("offline")
-	defer os.remove_all(root)
+	defer os.remove(root)
+	testing.expect(t, os.write_entire_file(root, "not a folder") == nil)
 	os.set_env("ODAWG_DATA", root)
-	os.set_env("https_proxy", "http://127.0.0.1:9")
-	os.set_env("HTTPS_PROXY", "http://127.0.0.1:9")
 	findings := make(base.Findings, context.temp_allocator)
 	bank: device.Bank
 	defer device.bank_destroy(&bank)
