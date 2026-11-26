@@ -126,9 +126,6 @@ jobs:
     name: test (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 30
-    env:
-      # the tests' scratch folders (else /tmp)
-      TMPDIR: ${{ runner.temp }}
     defaults:
       run:
         shell: bash
@@ -167,10 +164,12 @@ jobs:
 
       - name: Set up Odin
         # Odin links with the runner's MSVC; downloads go through WinHTTP,
-        # which every Windows has
+        # which every Windows has. TMPDIR: the tests' scratch folders (else
+        # /tmp).
         run: |
           cygpath -w "$HOME/.odin" >> "$GITHUB_PATH"
           echo "ODIN_ROOT=$(cygpath -w "$HOME/.odin")" >> "$GITHUB_ENV"
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
           command -v make > /dev/null || choco install -y --no-progress make
 
       - name: Test
