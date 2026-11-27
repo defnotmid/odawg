@@ -101,6 +101,8 @@ Engine :: struct {
 	// edit writes them).
 	mix:       Mix,
 	programs:  device.Programs,
+	copies:    []Program_Copy, // the instruments voice groups play as their own (copies_init)
+	lane_controls: []i32, // per group with copies, per lane of its track: the control it sets (into programs.controls; -1: not a control's)
 	edits:     Edits,
 	arena:     virtual.Arena,
 }
@@ -309,6 +311,9 @@ Track_Run :: struct {
 Group_Run :: struct {
 	cursor:    i64, // the song sample of its next output: its track's input's
 	lane_cell: i64, // the automation cell its instrument's controls were last set for (-1: none yet)
+	program:   i32, // what its voices play: its track's instrument's program, or its own copy of it
+	copies:    base.Span, // into copies: its own (none: it plays its track's)
+	controls:  base.Span, // into lane_controls: per lane of its track, its copy's control (none: the lanes' own)
 	slots:     base.Span, // into voices
 	next_note: i32, // into song.notes: the next of its to start
 	stolen:    int, // notes that found no free slot (a finding)
@@ -510,6 +515,7 @@ engine_init :: proc(e: ^Engine, s: ^song.Song, pool: ^common.Work_Pool = nil, ma
 		e.master.scratch.tempo = &s.placement_tempo[0] // the song's own (a mix's first)
 	}
 	lanes_init(e)
+	copies_init(e)
 	flow_init(e, looped)
 	engine_seek(e, 0, false)
 	return true
@@ -543,6 +549,9 @@ mix_init :: proc(e: ^Engine) {
 	e.programs.inputs = slice.clone_to_dynamic(s.programs.inputs[:])
 	e.programs.controls = slice.clone_to_dynamic(s.programs.controls[:])
 	e.programs.layer_params = slice.clone_to_dynamic(s.programs.layer_params[:])
+	// what copies_init adds to
+	e.programs.layers = slice.clone_to_dynamic(s.programs.layers[:])
+	e.programs.control_targets = slice.clone_to_dynamic(s.programs.control_targets[:])
 	e.env.programs = &e.programs
 	e.edits.pending = make([dynamic]Edit, runtime.heap_allocator())
 	_ = virtual.arena_init_growing(&e.edits.arena)
@@ -581,20 +590,10 @@ engine_sync :: proc(e: ^Engine, row: song.Command_Row) {
 		// the instrument's programs (its layers' and pads' too), whole
 		done := make([dynamic]i32, context.temp_allocator)
 		for ti in tracks_of(s, row.path) {
-			reach :: proc(progs: ^device.Programs, program: i32, out: ^[dynamic]i32) {
-				if program < 0 || slice.contains(out[:], program) {
-					return
-				}
-				append(out, program)
-				p := progs.programs[program]
-				for pr in progs.layers[p.layers.first:base.span_end(p.layers)] {
-					reach(progs, pr.program, out)
-				}
-			}
-			reach(&s.programs, i32(s.params[s.tracks[ti].instrument][.Program]), &done)
+			program_reach(&s.programs, i32(s.params[s.tracks[ti].instrument][.Program]), &done, 0)
 		}
 		for pi in done {
-			push(e, program_edit(s, pi, carry))
+			push(e, program_edit(s, pi, carry)) // edits_apply copies it to each group's copy of it too
 		}
 	case .Master_Gain_Set, .Master_Gain_Step:
 		push(e, {kind = .Master, value = f64(s.master_gain)})
@@ -621,34 +620,54 @@ engine_sync :: proc(e: ^Engine, row: song.Command_Row) {
 program_edit :: proc(s: ^song.Song, pi: i32, carry: mem.Allocator) -> Edit {
 	p := s.programs.programs[pi]
 	x := Edit{kind = .Program, ref = pi, program = p}
+	mods, inputs, params := program_blocks(&s.programs, pi)
 	x.nodes = slice.clone(s.programs.nodes[p.nodes.first:base.span_end(p.nodes)], carry)
-	mods_first, mods_end := i32(len(s.programs.mods)), i32(0)
-	inputs_first, inputs_end := i32(len(s.programs.inputs)), i32(0)
-	for n in x.nodes {
-		if n.mods.count > 0 {
-			mods_first, mods_end = min(mods_first, n.mods.first), max(mods_end, base.span_end(n.mods))
-		}
-		if n.inputs.count > 0 {
-			inputs_first, inputs_end = min(inputs_first, n.inputs.first), max(inputs_end, base.span_end(n.inputs))
-		}
-	}
-	if mods_end > mods_first {
-		x.mods, x.mods_at = slice.clone(s.programs.mods[mods_first:mods_end], carry), mods_first
-	}
-	if inputs_end > inputs_first {
-		x.inputs, x.inputs_at = slice.clone(s.programs.inputs[inputs_first:inputs_end], carry), inputs_first
-	}
-	lp_first, lp_end := i32(len(s.programs.layer_params)), i32(0)
-	for pr in s.programs.layers[p.layers.first:base.span_end(p.layers)] {
-		if pr.params.count > 0 {
-			lp_first, lp_end = min(lp_first, pr.params.first), max(lp_end, base.span_end(pr.params))
-		}
-	}
-	if lp_end > lp_first {
-		x.layer_params, x.layer_params_at = slice.clone(s.programs.layer_params[lp_first:lp_end], carry), lp_first
-	}
+	x.mods, x.mods_at = slice.clone(s.programs.mods[mods.first:base.span_end(mods)], carry), mods.first
+	x.inputs, x.inputs_at = slice.clone(s.programs.inputs[inputs.first:base.span_end(inputs)], carry), inputs.first
+	x.layer_params, x.layer_params_at = slice.clone(s.programs.layer_params[params.first:base.span_end(params)], carry), params.first
 	x.controls = slice.clone(s.programs.controls[p.controls.first:base.span_end(p.controls)], carry)
 	return x
+}
+
+// What program pi's nodes and layers span of the tables they index: its
+// modulators, its inputs, its layers' params, each one block (none: count
+// 0).
+@(private = "file")
+program_blocks :: proc(progs: ^device.Programs, pi: i32) -> (mods, inputs, layer_params: base.Span) {
+	grow :: proc(b: ^base.Span, sp: base.Span) {
+		if sp.count == 0 {
+			return
+		}
+		if b.count == 0 {
+			b^ = sp
+			return
+		}
+		first := min(b.first, sp.first)
+		b^ = {first, max(base.span_end(b^), base.span_end(sp)) - first}
+	}
+	p := progs.programs[pi]
+	for n in progs.nodes[p.nodes.first:base.span_end(p.nodes)] {
+		grow(&mods, n.mods)
+		grow(&inputs, n.inputs)
+	}
+	for l in progs.layers[p.layers.first:base.span_end(p.layers)] {
+		grow(&layer_params, l.params)
+	}
+	return
+}
+
+// Program and every program its layers play (and theirs), each once in
+// out[from:].
+@(private = "file")
+program_reach :: proc(progs: ^device.Programs, program: i32, out: ^[dynamic]i32, from: int) {
+	if program < 0 || slice.contains(out[from:], program) {
+		return
+	}
+	append(out, program)
+	p := progs.programs[program]
+	for l in progs.layers[p.layers.first:base.span_end(p.layers)] {
+		program_reach(progs, l.program, out, from)
+	}
 }
 
 // The edits waiting, applied (at a walk's start: nothing renders).
@@ -692,6 +711,20 @@ edits_apply :: proc(e: ^Engine) {
 			copy(progs.inputs[x.inputs_at:], x.inputs)
 			copy(progs.controls[p.controls.first:], x.controls)
 			copy(progs.layer_params[x.layer_params_at:], x.layer_params)
+			// and each group's copy of it, at the copy's places
+			for c in e.copies {
+				if c.of != x.ref {
+					continue
+				}
+				q := copied_program(p, c)
+				progs.programs[c.program] = q
+				for n, k in x.nodes {
+					progs.nodes[q.nodes.first + i32(k)] = copied_node(n, c)
+				}
+				copy(progs.mods[x.mods_at + c.mods:], x.mods)
+				copy(progs.inputs[x.inputs_at + c.inputs:], x.inputs)
+				copy(progs.layer_params[x.layer_params_at + c.layer_params:], x.layer_params)
+			}
 			for &g in e.groups {
 				g.lane_cell = -1 // a lane on it sets it again
 			}
@@ -785,9 +818,201 @@ lanes_init :: proc(e: ^Engine) {
 	_ = controls
 }
 
+// A copy of the engine's program `of` that a voice group plays as its own,
+// at `program`: each of the original's blocks (its nodes, the modulators,
+// inputs and layer params they span, its layers) so many rows on.
+Program_Copy :: struct {
+	of, program:                               i32,
+	nodes, mods, inputs, layers, layer_params: i32,
+}
+
+// Each voice group but the first of a track whose instrument a lane moves
+// plays its own copy of the instrument (its program and every program its
+// layers play) and sets its own copy of each control the lanes move: what
+// a lane writes as the group plays is the group's alone, so the track's
+// groups render side by side. Counted, then made, once (from lanes_init's
+// rows).
+@(private = "file")
+copies_init :: proc(e: ^Engine) {
+	s := e.song
+	progs := &e.programs
+	Plan :: struct {
+		group:    int,
+		programs: base.Span, // into reached: what it copies, its instrument's program first
+	}
+	plans := make([dynamic]Plan, context.temp_allocator)
+	reached := make([dynamic]i32, context.temp_allocator)
+	programs, nodes, mods, inputs, layers, params, controls, targets, lanes := 0, 0, 0, 0, 0, 0, 0, 0, 0
+	for g, gi in s.groups {
+		run := &e.groups[gi]
+		run.program = i32(s.params[s.tracks[g.track].instrument][.Program])
+		if g.index == 0 || run.program < 0 || !track_has_controls(e, int(g.track)) {
+			continue
+		}
+		first := len(reached)
+		program_reach(progs, run.program, &reached, first)
+		append(&plans, Plan{gi, {i32(first), i32(len(reached) - first)}})
+		for pi in reached[first:] {
+			p := progs.programs[pi]
+			m, i, l := program_blocks(progs, pi)
+			programs += 1
+			nodes += int(p.nodes.count)
+			layers += int(p.layers.count)
+			mods += int(m.count)
+			inputs += int(i.count)
+			params += int(l.count)
+		}
+		rows := lane_rows(e, e.lanes.tracks[g.track])
+		lanes += len(rows)
+		for row in rows {
+			if a := s.automation[row]; a.kind == .Control {
+				controls += 1
+				targets += int(progs.controls[a.ref].targets.count)
+			}
+		}
+	}
+	if len(plans) == 0 {
+		return
+	}
+	reserve(&progs.programs, len(progs.programs) + programs)
+	reserve(&progs.nodes, len(progs.nodes) + nodes)
+	reserve(&progs.mods, len(progs.mods) + mods)
+	reserve(&progs.inputs, len(progs.inputs) + inputs)
+	reserve(&progs.layers, len(progs.layers) + layers)
+	reserve(&progs.layer_params, len(progs.layer_params) + params)
+	reserve(&progs.controls, len(progs.controls) + controls)
+	reserve(&progs.control_targets, len(progs.control_targets) + targets)
+	e.copies = make([]Program_Copy, programs)
+	e.lane_controls = make([]i32, lanes)
+	made, laned := 0, 0
+	for plan in plans {
+		run := &e.groups[plan.group]
+		run.copies = {i32(made), plan.programs.count}
+		for pi in reached[plan.programs.first:base.span_end(plan.programs)] {
+			e.copies[made] = program_copy(progs, pi)
+			made += 1
+		}
+		own := e.copies[run.copies.first:base.span_end(run.copies)]
+		run.program = own[0].program
+		// its copies' layers play its copies
+		for c in own {
+			q := progs.programs[c.program]
+			for &l in progs.layers[q.layers.first:base.span_end(q.layers)] {
+				for x in own {
+					if l.program >= 0 && x.of == l.program {
+						l.program = x.program
+						break
+					}
+				}
+			}
+		}
+		// the controls its lanes set, each target the copy's
+		rows := lane_rows(e, e.lanes.tracks[s.groups[plan.group].track])
+		run.controls = {i32(laned), i32(len(rows))}
+		for row in rows {
+			e.lane_controls[laned] = -1
+			if a := s.automation[row]; a.kind == .Control {
+				c := progs.controls[a.ref]
+				first := i32(len(progs.control_targets))
+				for k in c.targets.first ..< base.span_end(c.targets) {
+					append(&progs.control_targets, target_copied(progs, own, progs.control_targets[k]))
+				}
+				c.targets.first = first
+				e.lane_controls[laned] = i32(len(progs.controls))
+				append(&progs.controls, c)
+			}
+			laned += 1
+		}
+	}
+}
+
+// Program pi copied to the end of each table (its layers still playing
+// what the original's play: copies_init points them at its copies).
+@(private = "file")
+program_copy :: proc(progs: ^device.Programs, pi: i32) -> Program_Copy {
+	p := progs.programs[pi]
+	mods, inputs, params := program_blocks(progs, pi)
+	c := Program_Copy{of = pi, program = i32(len(progs.programs))}
+	at :: proc(table: int, sp: base.Span) -> i32 {return sp.count > 0 ? i32(table) - sp.first : 0}
+	c.nodes, c.layers = at(len(progs.nodes), p.nodes), at(len(progs.layers), p.layers)
+	c.mods, c.inputs, c.layer_params = at(len(progs.mods), mods), at(len(progs.inputs), inputs), at(len(progs.layer_params), params)
+	for k in p.nodes.first ..< base.span_end(p.nodes) {
+		append(&progs.nodes, copied_node(progs.nodes[k], c))
+	}
+	for k in mods.first ..< base.span_end(mods) {
+		append(&progs.mods, progs.mods[k])
+	}
+	for k in inputs.first ..< base.span_end(inputs) {
+		append(&progs.inputs, progs.inputs[k])
+	}
+	for k in params.first ..< base.span_end(params) {
+		append(&progs.layer_params, progs.layer_params[k])
+	}
+	for k in p.layers.first ..< base.span_end(p.layers) {
+		l := progs.layers[k]
+		if l.params.count > 0 {
+			l.params.first += c.layer_params
+		}
+		append(&progs.layers, l)
+	}
+	append(&progs.programs, copied_program(p, c))
+	return c
+}
+
+// A program row, and a node of it, as copy c has them (a span of none
+// stays where it was).
+@(private = "file")
+copied_program :: proc(p: device.Program, c: Program_Copy) -> device.Program {
+	q := p
+	if q.nodes.count > 0 {
+		q.nodes.first += c.nodes
+	}
+	if q.layers.count > 0 {
+		q.layers.first += c.layers
+	}
+	q.controls = {} // its knobs are its original's (a lane sets the copy's own: copies_init)
+	return q
+}
+
+@(private = "file")
+copied_node :: proc(n: device.Graph_Node, c: Program_Copy) -> device.Graph_Node {
+	m := n
+	if m.mods.count > 0 {
+		m.mods.first += c.mods
+	}
+	if m.inputs.count > 0 {
+		m.inputs.first += c.inputs
+	}
+	return m
+}
+
+// A control's target moved to the copies of what it reaches: its node, its
+// modulator, its layer's param (a control reaches only its instrument's
+// programs, all of them copied).
+@(private = "file")
+target_copied :: proc(progs: ^device.Programs, copies: []Program_Copy, t: device.Control_Target) -> device.Control_Target {
+	has :: proc(sp: base.Span, i: i32) -> bool {return i >= sp.first && i < base.span_end(sp)}
+	x := t
+	node := false
+	for c in copies {
+		mods, _, params := program_blocks(progs, c.of)
+		if has(progs.programs[c.of].nodes, t.node) {
+			x.node, node = t.node + c.nodes, true
+		}
+		if t.mod >= 0 && has(mods, t.mod) {
+			x.mod = t.mod + c.mods
+		}
+		if t.param >= 0 && has(params, t.param) {
+			x.param = t.param + c.layer_params
+		}
+	}
+	assert(node, "odawg: a control reaching past its instrument's programs")
+	return x
+}
+
 // Group gi's track's instrument controls set from its lanes for the cell
 // song sample `at` is in (once a cell), and what follows from them derived
-// (a track a lane moves is one group: its program is its own).
+// (each group of the track its own: copies_init).
 @(private = "file")
 track_lanes_apply :: proc(e: ^Engine, gi: int, at: i64) {
 	s := e.song
@@ -799,16 +1024,16 @@ track_lanes_apply :: proc(e: ^Engine, gi: int, at: i64) {
 	}
 	run.lane_cell = cell
 	moved := false
-	for i in lane_rows(e, e.lanes.tracks[ti]) {
+	for i, k in lane_rows(e, e.lanes.tracks[ti]) {
 		a := s.automation[i]
 		if a.kind == .Control {
-			device.control_apply(&e.programs, &e.programs.controls[a.ref], song.automation_value(s, a, cell))
+			c := run.controls.count > 0 ? e.lane_controls[int(run.controls.first) + k] : a.ref
+			device.control_apply(&e.programs, &e.programs.controls[c], song.automation_value(s, a, cell))
 			moved = true
 		}
 	}
 	if moved {
-		prog := i32(s.params[s.tracks[ti].instrument][.Program])
-		device.program_derive(&e.programs, prog)
+		device.program_derive(&e.programs, run.program)
 	}
 }
 
@@ -2022,6 +2247,7 @@ start_note :: proc(e: ^Engine, w: ^Worker, gi: int, ni: i32, mono: bool, start: 
 	ti := int(e.song.groups[gi].track)
 	t := e.song.tracks[ti]
 	p := e.song.params[t.instrument]
+	p[.Program] = f32(run.program) // its group's (a copy where a lane moves it)
 	n := note_from_row(e.song, int(ni))
 	if n.kind == .Keyswitch {
 		return nil // it switches the regions later notes play; it doesn't sound

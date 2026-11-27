@@ -12,8 +12,9 @@ import device "../device"
 // note table (its place among its track's notes, round), never the threads
 // a render has: any pool plays the same samples. A track whose voices act
 // on one another (a mono instrument's one voice, a layered instrument's
-// regions cutting each other, an instrument a lane moves: its program's
-// values set as it plays) is one group.
+// regions cutting each other) is one group. Where a lane moves a track's
+// instrument, each group after the first plays the engine's own copy of it,
+// which the lane sets as that group plays.
 Voice_Group :: struct {
 	track: i32,
 	index: u16, // which of its track's groups
@@ -72,8 +73,8 @@ track_polyphony :: proc(s: ^Song, ti: int, g: Voice_Group = {of = 1}) -> int {
 }
 
 // How many groups a track's voices play in: one where they act on one
-// another (mono, layered, a lane on its instrument), else as many as hold
-// its voices at GROUP_VOICES each.
+// another (mono, layered), else as many as hold its voices at
+// GROUP_VOICES each.
 track_group_count :: proc(s: ^Song, ti: int) -> int {
 	t := s.tracks[ti]
 	p := s.params[t.instrument]
@@ -81,11 +82,6 @@ track_group_count :: proc(s: ^Song, ti: int) -> int {
 	program := i32(p[.Program])
 	if t.notes.count == 0 || device.voice_mono(&p, &env) || (program >= 0 && s.programs.programs[program].layer_mode == .All) {
 		return 1
-	}
-	for a in s.automation {
-		if a.kind == .Control && int(a.track) == ti {
-			return 1
-		}
 	}
 	return clamp((track_polyphony(s, ti) + GROUP_VOICES - 1) / GROUP_VOICES, 1, int(t.notes.count))
 }

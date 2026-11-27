@@ -26,8 +26,9 @@ oksl, oicut and ottis, built the same way:
   many voices at once (a dense kit, a held chord's tails) plays in voice groups, nodes of
   the routing side by side (`song.groups`, `GROUP_VOICES` voices each at most; a note's
   group is its place among its track's notes, round), so one heavy track doesn't hold a
-  render to one core; a track whose voices act on one another (mono, layered, an
-  instrument a lane moves) is one group. No caches: generated assets (a `say` line, a
+  render to one core; a track whose voices act on one another (mono, layered) is one
+  group. Where a lane moves a track's instrument, each group after the first plays the
+  engine's own copy of it, which the lane sets. No caches: generated assets (a `say` line, a
   downloaded sample set) are stored, music is computed.
 - **Samples download on first use** (`assets/`, like `ottis/assets`): a register table with
   each set's source, pinned SHA-256, licence and credit; never committed.
