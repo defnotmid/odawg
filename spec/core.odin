@@ -75,19 +75,18 @@ Spec :: struct {
 }
 
 // A style the song brings: a partial spec (its parts, returns, swing, its
-// own instruments and sets), kept as the value it was given and read where
-// a section uses it.
+// own instruments and sets), read as it is added.
 Style_Spec :: struct {
 	name:     string,
-	value:    json.Value,
-	spec:     ^Spec, // read once, as it is added (its outer the song, its folder the style's)
+	spec:     ^Spec, // its outer the song, its folder the style's
 	findings: base.Findings, // what reading it found (reported where the song uses it)
 }
 
 // A style read: its spec, in the song's (`s`) memory, what it found kept for
-// where the song uses the style.
+// where the song uses the style. What it keeps of `value` is its own (the
+// reader clones it), as a song's spec is of its value.
 style_read :: proc(s: ^Spec, name: string, value: json.Value) -> Style_Spec {
-	st := Style_Spec{name = strings.clone(name), value = value}
+	st := Style_Spec{name = strings.clone(name)}
 	st.findings = make(base.Findings)
 	st.spec = new(Spec)
 	spec_from_value(value, st.spec, &st.findings)
