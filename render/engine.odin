@@ -215,6 +215,15 @@ Worker :: struct {
 	gains:      []f32, // BLOCK: a moving level's per sample
 	key_l, key_r: []f32,
 	temp:       virtual.Arena,
+	playing:    #soa[dynamic; device.MAX_LANES]Playing, // play_graphs' voices, cleared each call
+}
+
+// A voice play_graphs plays: its row, its slot, its program.
+@(private)
+Playing :: struct {
+	voice: device.Graph_Voice,
+	slot:  int,
+	play:  i32,
 }
 
 // A walk's chunks through the nodes: per node the nodes feeding it and fed
@@ -2510,7 +2519,7 @@ play_graphs :: proc(e: ^Engine, w: ^Worker, gi: int, l, r: []f32) {
 		note: i32,
 		slot: int,
 	}
-	sounding: [device.MAX_LANES]Sounding
+	sounding: [device.MAX_LANES]Sounding = --- // its first n_sounding
 	n_sounding := 0
 	for k in run.slots.first ..< base.span_end(run.slots) {
 		if e.slot_note[k] >= 0 {
@@ -2521,10 +2530,10 @@ play_graphs :: proc(e: ^Engine, w: ^Worker, gi: int, l, r: []f32) {
 	slice.sort_by(sounding[:n_sounding], proc(a, b: Sounding) -> bool {
 		return a.play < b.play || (a.play == b.play && a.note < b.note)
 	})
-	voices: [device.MAX_LANES]device.Graph_Voice
-	slots: [device.MAX_LANES]int
-	plays: [device.MAX_LANES]i32
-	count := 0
+	// a row a voice not choked, in that order: a program's voices one run,
+	// played by one call of device.graph_run (a machine's pads: a run each)
+	rows := &w.playing
+	clear(rows)
 	for x in sounding[:n_sounding] {
 		k := x.slot
 		if e.slot_choke[k] != 0 {
@@ -2532,36 +2541,25 @@ play_graphs :: proc(e: ^Engine, w: ^Worker, gi: int, l, r: []f32) {
 			continue
 		}
 		n := note_from_row(s, int(e.slot_note[k]))
-		state := slot_state(e, k)
-		voices[count] = {state = state, note = n, seed = s.notes.seed[e.slot_note[k]], at = e.slot_at[k], out_l = l, out_r = r, gain = pad_level(e, ti, n.pad)}
-		voice_tempo(e, ti, x.play, &voices[count])
-		slots[count], plays[count] = k, x.play
-		count += 1
+		v := device.Graph_Voice{state = slot_state(e, k), note = n, seed = s.notes.seed[e.slot_note[k]], at = e.slot_at[k], out_l = l, out_r = r, gain = pad_level(e, ti, n.pad)}
+		voice_tempo(e, ti, x.play, &v)
+		append(rows, Playing{v, k, x.play})
 	}
-	// a call per program the voices play (a machine's pads: one each)
-	done: [device.MAX_LANES]bool
-	group: [device.MAX_LANES]device.Graph_Voice
-	which: [device.MAX_LANES]int
-	for i in 0 ..< count {
-		if done[i] {
-			continue
+	for i := 0; i < len(rows); {
+		j := i + 1
+		for j < len(rows) && rows.play[j] == rows.play[i] {
+			j += 1
 		}
-		g := 0
-		for j in i ..< count {
-			if !done[j] && plays[j] == plays[i] {
-				group[g], which[g] = voices[j], j
-				done[j] = true
-				g += 1
-			}
-		}
-		device.graph_run(&e.programs, &e.env, plays[i], group[:g], len(l), w.graph)
-		for k in 0 ..< g {
-			slot := slots[which[k]]
-			e.slot_at[slot] = group[k].at
-			if group[k].done {
+		voices := rows.voice[i:j]
+		device.graph_run(&e.programs, &e.env, rows.play[i], voices, len(l), w.graph)
+		for v, k in voices {
+			slot := rows.slot[i + k]
+			e.slot_at[slot] = v.at
+			if v.done {
 				e.slot_note[slot] = -1
 			}
 		}
+		i = j
 	}
 }
 
