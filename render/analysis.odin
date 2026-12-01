@@ -355,7 +355,20 @@ masking_from :: proc(mix: Measures, stems: []Measures, section: string, keep: in
 			}
 		}
 	}
-	slice.sort_by(rows[:], proc(a, b: Masking_Row) -> bool {return a.overlap_db > b.overlap_db})
+	// a total order (the loudest first, then by the pair and band), so which
+	// rows are kept doesn't rest on how a sort orders ties
+	slice.sort_by(rows[:], proc(a, b: Masking_Row) -> bool {
+		if a.overlap_db != b.overlap_db {
+			return a.overlap_db > b.overlap_db
+		}
+		if a.a != b.a {
+			return a.a < b.a
+		}
+		if a.b != b.b {
+			return a.b < b.b
+		}
+		return a.band_hz < b.band_hz
+	})
 	return slice.clone(rows[:min(len(rows), keep)], allocator)
 }
 

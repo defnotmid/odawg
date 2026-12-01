@@ -1348,7 +1348,7 @@ layered_notes :: proc(song: ^Song, work: ^Work) {
 			continue
 		}
 		prog := song.programs.programs[program]
-		slice.sort_by(notes[:], proc(a, b: Note_Row) -> bool {return a.time < b.time || (a.time == b.time && a.pitch < b.pitch)})
+		slice.sort_by(notes[:], proc(a, b: Note_Row) -> bool {return a.time < b.time || (a.time == b.time && (a.pitch < b.pitch || (a.pitch == b.pitch && a.pad < b.pad)))})
 		last := prog.sw_default
 		rounds: [128]u16
 		held := make([dynamic]base.Seconds, context.temp_allocator) // the ends of the notes sounding
@@ -1394,7 +1394,10 @@ index_notes :: proc(song: ^Song, work: ^Work) {
 			if a.time != b.time {
 				return a.time < b.time
 			}
-			return a.pitch < b.pitch
+			if a.pitch != b.pitch {
+				return a.pitch < b.pitch
+			}
+			return a.pad < b.pad
 		})
 		song.tracks[ti].notes = {i32(len(song.notes)), i32(len(notes))}
 		for n in notes {

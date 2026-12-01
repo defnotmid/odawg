@@ -400,7 +400,7 @@ song_from_spec :: proc(s: ^spec.Spec, out: ^Song, bank: ^device.Bank = nil) -> b
 	return true
 }
 
-// The time-order index over the notes (by time, then part).
+// The time-order index over the notes (by time, then part, then the note table's order).
 notes_by_time :: proc(s: ^Song) {
 	clear(&s.by_time)
 	for i in 0 ..< len(s.notes) {
@@ -413,7 +413,11 @@ notes_by_time :: proc(s: ^Song) {
 		if ta != tb {
 			return ta < tb
 		}
-		return s.tracks[s.notes.track[a]].part < s.tracks[s.notes.track[b]].part
+		pa, pb := s.tracks[s.notes.track[a]].part, s.tracks[s.notes.track[b]].part
+		if pa != pb {
+			return pa < pb
+		}
+		return a < b
 	})
 }
 

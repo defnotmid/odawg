@@ -629,7 +629,7 @@ draft_apply :: proc(c: ^Ctx, d: ^Draft, o: json.Object, path: string, owner: ^Sp
 		}
 		return 2
 	}
-	slice.stable_sort_by(keys, proc(a, b: string) -> bool {return rank(a) < rank(b)})
+	slice.stable_sort_by(keys, proc(a, b: string) -> bool {return rank(a) < rank(b) || (rank(a) == rank(b) && a < b)})
 	for k in keys {
 		v := o[k]
 		at := base.path_join(path, k)
