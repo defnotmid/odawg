@@ -1851,10 +1851,8 @@ node_keys :: proc(e: ^Engine, w: ^Worker, k, j, n: int) -> ([]f32, []f32) {
 		}
 		sl, sr := node_block(e, w, int(x.from), j, n)
 		g := f32(e.mix.edges[i].to)
-		for i in 0 ..< n {
-			kl[i] += sl[i] * g
-			kr[i] += sr[i] * g
-		}
+		add_scaled(kl, sl, nil, g)
+		add_scaled(kr, sr, nil, g)
 	}
 	if !found {
 		return nil, nil
@@ -1932,21 +1930,29 @@ node_inputs :: proc(e: ^Engine, w: ^Worker, k: int, j: int, l, r: []f32) -> (hea
 			continue
 		}
 		first(&heard, l, r)
-		if gains != nil {
-			for i in 0 ..< n {
-				l[i] += sl[i] * gains[i]
-				r[i] += sr[i] * gains[i]
-			}
-			continue
-		}
-		for i in 0 ..< n {
-			l[i] += sl[i] * gain
-		}
-		for i in 0 ..< n {
-			r[i] += sr[i] * gain
-		}
+		add_scaled(l[:n], sl, gains, gain)
+		add_scaled(r[:n], sr, gains, gain)
 	}
 	return
+}
+
+// out += x scaled by gains, a gain a sample (nil: by gain): an edge's sum
+// into what it feeds, its sound or its key. Three buffers that never
+// overlap (another node's block, this node's input, the worker's gains).
+@(private = "file")
+add_scaled :: proc "contextless" (#no_alias out, x, gains: []f32, gain: f32) #no_bounds_check {
+	n := len(out)
+	from := x[:n]
+	if gains != nil {
+		by := gains[:n]
+		for i in 0 ..< n {
+			out[i] += from[i] * by[i]
+		}
+		return
+	}
+	for i in 0 ..< n {
+		out[i] += from[i] * gain
+	}
 }
 
 // A placement's node over a block of what its song plays: its level, its

@@ -293,7 +293,7 @@ Fx_Filter :: struct {
 
 // Tone's Filter: .Type at .Frequency with .Q, .Gain for shelves and peaks,
 // cascaded by .Rolloff.
-effect_filter :: proc(state: []u8, p: ^Params, l, r: []f32, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
+effect_filter :: proc(state: []u8, p: ^Params, #no_alias l, r, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
 	fx_run(state, p, l, r, key_l, key_r, scratch, proc(state: []u8, p: ^Params, l, r, _, _: []f32, scratch: ^Fx_Scratch) {
 		f := fx_header(state, Fx_Filter)
 		c := dsp.svf64(dsp.SVF_SHAPES[fx_filter_type(p[.Type])](f64(p[.Q]), f64(p[.Gain])), f64(p[.Frequency]))
@@ -316,7 +316,7 @@ Fx_Auto_Filter :: struct {
 // sweeps the filter's cutoff linearly between .Base_Frequency and
 // .Base_Frequency * 2^.Octaves, around their midpoint by .Depth. The filter
 // is .Filter_Type with .Filter_Q, cascaded by .Filter_Rolloff.
-effect_auto_filter :: proc(state: []u8, p: ^Params, l, r: []f32, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
+effect_auto_filter :: proc(state: []u8, p: ^Params, #no_alias l, r, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
 	fx_run(state, p, l, r, key_l, key_r, scratch, proc(state: []u8, p: ^Params, l, r, _, _: []f32, scratch: ^Fx_Scratch) {
 		f := fx_header(state, Fx_Auto_Filter)
 		shape := dsp.SVF_SHAPES[fx_filter_type(p[.Filter_Type])](f64(p[.Filter_Q]), 0)
@@ -347,7 +347,7 @@ Fx_EQ3 :: struct {
 // the low band through the high crossover's allpass so the bands sum flat:
 // at 0 dB the EQ only shifts phase. (Tone splits with 12 dB filters whose
 // sum notches at each crossover; this keeps its bands and gains.)
-effect_eq3 :: proc(state: []u8, p: ^Params, l, r: []f32, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
+effect_eq3 :: proc(state: []u8, p: ^Params, #no_alias l, r, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
 	fx_run(state, p, l, r, key_l, key_r, scratch, proc(state: []u8, p: ^Params, l, r, _, _: []f32, scratch: ^Fx_Scratch) {
 		e := fx_header(state, Fx_EQ3)
 		f1 := f64(p[.Low_Frequency])
@@ -437,7 +437,7 @@ latency_distortion :: proc(p: ^Params) -> int {return FX_DISTORTION_LATENCY}
 // the samples and the half points are shaped, and the result is low-passed
 // back onto the samples, FX_DISTORTION_LATENCY samples late (the dry
 // signal is delayed to match).
-effect_distortion :: proc(state: []u8, p: ^Params, l, r: []f32, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
+effect_distortion :: proc(state: []u8, p: ^Params, #no_alias l, r, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
 	fx_run(state, p, l, r, key_l, key_r, scratch, proc(state: []u8, p: ^Params, l, r, _, _: []f32, scratch: ^Fx_Scratch) {
 		D :: FX_DISTORTION_MASK
 		d := fx_header(state, Fx_Distortion)
@@ -476,7 +476,7 @@ effect_distortion :: proc(state: []u8, p: ^Params, l, r: []f32, key_l, key_r: []
 // ---- BitCrusher, StereoWidener -----------------------------------------------------
 
 // Tone's BitCrusher: each sample rounded to a step of 2^(1 - .Bits).
-effect_bit_crusher :: proc(state: []u8, p: ^Params, l, r: []f32, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
+effect_bit_crusher :: proc(state: []u8, p: ^Params, #no_alias l, r, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
 	fx_run(state, p, l, r, key_l, key_r, scratch, proc(state: []u8, p: ^Params, l, r, _, _: []f32, scratch: ^Fx_Scratch) {
 		step := math.pow(0.5, f64(clamp(p[.Bits], 1, 16)) - 1)
 		for x in ([2][]f32{l, r}) {
@@ -490,7 +490,7 @@ effect_bit_crusher :: proc(state: []u8, p: ^Params, l, r: []f32, key_l, key_r: [
 
 // Tone's StereoWidener: mid scaled by 2 (1 - .Width), side by 2 .Width, so
 // 0.5 leaves the signal as it is, 0 is mono and 1 only the sides.
-effect_stereo_widener :: proc(state: []u8, p: ^Params, l, r: []f32, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
+effect_stereo_widener :: proc(state: []u8, p: ^Params, #no_alias l, r, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
 	fx_run(state, p, l, r, key_l, key_r, scratch, proc(state: []u8, p: ^Params, l, r, _, _: []f32, scratch: ^Fx_Scratch) {
 		w := dsp.mid_side(2 * (1 - p[.Width]), 2 * p[.Width])
 		for i in 0 ..< len(l) {

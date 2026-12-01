@@ -193,7 +193,7 @@ Voice_Env :: struct {
 // depends only on samples in up to it and `latency` samples after (a
 // lookahead), whatever the block size. Key: a sidechain detector input
 // (nil: the signal).
-Effect_Proc :: #type proc(state: []u8, p: ^Params, l, r: []f32, key_l, key_r: []f32, scratch: ^Fx_Scratch)
+Effect_Proc :: #type proc(state: []u8, p: ^Params, #no_alias l, r, key_l, key_r: []f32, scratch: ^Fx_Scratch)
 Effect_Latency_Proc :: #type proc(p: ^Params) -> int
 
 // What an effect holds of what it heard, in seconds: how long its output

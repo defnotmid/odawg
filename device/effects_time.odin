@@ -125,7 +125,7 @@ fx_flush32 :: #force_inline proc "contextless" (x: f32) -> f32 {return (x + 1e-1
 // The network runs a stage at a time over the chunk, each line an array:
 // every line's shortest delay is longer than a chunk, so all its reads come
 // before any of its writes; only the damping is a recurrence.
-effect_reverb :: proc(state: []u8, p: ^Params, l, r: []f32, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
+effect_reverb :: proc(state: []u8, p: ^Params, #no_alias l, r, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
 	fx_run(state, p, l, r, key_l, key_r, scratch, proc(state: []u8, p: ^Params, l, r, _, _: []f32, scratch: ^Fx_Scratch) {
 		LINE :: FX_REVERB_LINE_RING - 1
 		v := fx_header(state, Fx_Reverb)
@@ -296,7 +296,7 @@ rings_feedback_delay :: proc(p: ^Params) -> int {
 
 // Tone's FeedbackDelay, per channel: the wet signal is the delay line's
 // output (.Delay_Time), fed back into its input by .Feedback.
-effect_feedback_delay :: proc(state: []u8, p: ^Params, l, r: []f32, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
+effect_feedback_delay :: proc(state: []u8, p: ^Params, #no_alias l, r, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
 	fx_run(state, p, l, r, key_l, key_r, scratch, proc(state: []u8, p: ^Params, l, r, _, _: []f32, scratch: ^Fx_Scratch) {
 		f := fx_header(state, Fx_Delay)
 		ring_len := fx_ring_len(state, Fx_Delay, 2)
@@ -324,7 +324,7 @@ rings_ping_pong_delay :: proc(p: ^Params) -> int {
 // Tone's PingPongDelay: the left input delayed once by .Delay_Time, the
 // right twice (Tone's pre-delay), and each side's echo fed into the other
 // side's input by .Feedback. A centred sound echoes left, right, then both.
-effect_ping_pong_delay :: proc(state: []u8, p: ^Params, l, r: []f32, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
+effect_ping_pong_delay :: proc(state: []u8, p: ^Params, #no_alias l, r, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
 	fx_run(state, p, l, r, key_l, key_r, scratch, proc(state: []u8, p: ^Params, l, r, _, _: []f32, scratch: ^Fx_Scratch) {
 		f := fx_header(state, Fx_Delay)
 		ring_len := fx_ring_len(state, Fx_Delay, 2)
@@ -368,7 +368,7 @@ rings_chorus :: proc(p: ^Params) -> int {
 // .Frequency (phase 0 at song sample 0) between .Delay_Time * (1 - .Depth)
 // and .Delay_Time * (1 + .Depth), the right LFO half a cycle behind the
 // left (Tone's spread of 180). Read with cubic interpolation.
-effect_chorus :: proc(state: []u8, p: ^Params, l, r: []f32, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
+effect_chorus :: proc(state: []u8, p: ^Params, #no_alias l, r, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
 	fx_run(state, p, l, r, key_l, key_r, scratch, proc(state: []u8, p: ^Params, l, r, _, _: []f32, scratch: ^Fx_Scratch) {
 		f := fx_header(state, Fx_Delay)
 		ring_len := fx_ring_len(state, Fx_Delay, 2)

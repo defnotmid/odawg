@@ -28,7 +28,7 @@ Fx_Row :: struct #align (16) {
 
 // Plays the row's program over a block, in place. No program (none placed,
 // or no instruments given): the block as it came.
-effect_row :: proc(state: []u8, p: ^Params, l, r: []f32, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
+effect_row :: proc(state: []u8, p: ^Params, #no_alias l, r, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
 	env := scratch.env
 	program := graph_program(p, env)
 	if program < 0 {

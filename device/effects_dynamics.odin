@@ -24,7 +24,7 @@ Fx_Compressor :: struct {
 // over .Attack), so a steady tone is held at the curve's level rather than
 // rippling between its peaks. Unlike Web Audio's DynamicsCompressorNode
 // there is no automatic makeup gain.
-effect_compressor :: proc(state: []u8, p: ^Params, l, r: []f32, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
+effect_compressor :: proc(state: []u8, p: ^Params, #no_alias l, r, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
 	fx_run(state, p, l, r, key_l, key_r, scratch, proc(state: []u8, p: ^Params, l, r, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
 		c := fx_header(state, Fx_Compressor)
 		t := f64(p[.Threshold])
@@ -83,7 +83,7 @@ Fx_Gate :: struct {
 // A gate: a peak follower on the louder key channel (instant rise, 20 ms
 // fall) opens it above .Threshold (dB); its gain opens over .Attack and
 // closes over .Release.
-effect_gate :: proc(state: []u8, p: ^Params, l, r: []f32, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
+effect_gate :: proc(state: []u8, p: ^Params, #no_alias l, r, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
 	fx_run(state, p, l, r, key_l, key_r, scratch, proc(state: []u8, p: ^Params, l, r, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
 		g := fx_header(state, Fx_Gate)
 		work := scratch.a[:len(l)]
@@ -188,7 +188,7 @@ latency_limiter :: proc(p: ^Params) -> int {return FX_LIMITER_LATENCY}
 // toward 1 over .Release, its minimum over the 5 ms window and that
 // minimum averaged over the window again, a ramp that reaches every peak's
 // gain before the peak; the delayed input times the ramp.
-effect_limiter :: proc(state: []u8, p: ^Params, l, r: []f32, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
+effect_limiter :: proc(state: []u8, p: ^Params, #no_alias l, r, key_l, key_r: []f32, scratch: ^Fx_Scratch) {
 	fx_run(state, p, l, r, key_l, key_r, scratch, proc(state: []u8, p: ^Params, l, r, _, _: []f32, scratch: ^Fx_Scratch) {
 		W :: FX_LIMITER_WINDOW
 		M :: FX_LIMITER_MASK
