@@ -5,7 +5,8 @@ import "core:math"
 // Band-limited oscillators. An oscillator is a plain state struct (its wave
 // and phase); `osc_run` fills a whole slice in one loop from a slice of
 // phase increments (Hz / RATE per sample), so a sweep, a vibrato or FM is
-// just a different increment slice. Waveforms start where Web Audio's do: at
+// just a different increment slice. The phases come first, a run at a time,
+// so the waveform's loop carries nothing from one sample to the next. Waveforms start where Web Audio's do: at
 // zero, rising (the square and pulse start high). Saw, square and pulse are
 // polyBLEP-corrected and the triangle polyBLAMP-corrected, which removes
 // most of the aliasing a naive waveform makes.
@@ -65,64 +66,86 @@ wave_plain :: proc "contextless" (w: Wave) -> (plain: Wave, fat: bool) {
 	return w, false
 }
 
+// The samples a run of phases covers (osc_run's scratch, on its stack).
+PHASE_RUN :: 64
+
+// The phase at each sample of `out` (before its increment is added) from
+// `t`, and the phase after them. One add and wrap after another, as a
+// sample must not depend on where a block began.
+@(private = "file")
+phases :: #force_inline proc "contextless" (t: f64, #no_alias inc, out: []f64) -> f64 #no_bounds_check {
+	t := t
+	for i in 0 ..< min(len(inc), len(out)) {
+		out[i] = t
+		t = wrap(t + inc[i])
+	}
+	return t
+}
+
 // Fills `out` with the oscillator at the increments `inc` (cycles per
 // sample; they may be negative, as in deep FM, the phase wrapping either
 // way). The pulse has its DC offset removed (and may take a per-sample duty
 // cycle `widths`).
 osc_run :: proc "contextless" (o: ^Osc, #no_alias inc: []f64, #no_alias out: []f32, #no_alias widths: []f32 = nil) #no_bounds_check {
 	plain, _ := wave_plain(o.wave)
-	t := o.phase
 	n := min(len(inc), len(out))
-	switch plain {
-	case .Sine, .Fat_Sine:
-		for i in 0 ..< n {
-			out[i] = sin_turns(t)
-			t = wrap(t + inc[i])
-		}
-	case .Triangle, .Fat_Triangle:
-		for i in 0 ..< n {
-			dt := min(abs(inc[i]), 0.5)
-			v := t < 0.25 ? 4 * t : (t < 0.75 ? 2 - 4 * t : 4 * t - 4)
-			if dt > 0 {
-				v += 8 * dt * (poly_blamp(wrap(t - 0.75), dt) - poly_blamp(wrap(t - 0.25), dt))
+	pulse_widths := plain == .Pulse && len(widths) >= n
+	w := plain == .Pulse ? clamp(f64(o.width), 0.01, 0.99) : 0.5
+	dc := 2 * w - 1
+	ph: [PHASE_RUN]f64 = ---
+	t := o.phase
+	for start := 0; start < n; start += PHASE_RUN {
+		m := min(PHASE_RUN, n - start)
+		t = phases(t, inc[start:][:m], ph[:m])
+		dt_of, dst := inc[start:][:m], out[start:][:m]
+		switch plain {
+		case .Sine, .Fat_Sine:
+			for i in 0 ..< m {
+				dst[i] = sin_turns(ph[i])
 			}
-			out[i] = f32(v)
-			t = wrap(t + inc[i])
-		}
-	case .Sawtooth, .Fat_Sawtooth:
-		for i in 0 ..< n {
-			dt := min(abs(inc[i]), 0.5)
-			s := wrap(t + 0.5)
-			v := 2 * s - 1
-			if dt > 0 {
-				v -= poly_blep(s, dt)
-			}
-			out[i] = f32(v)
-			t = wrap(t + inc[i])
-		}
-	case .Square, .Fat_Square, .Pulse:
-		if plain == .Pulse && len(widths) >= n {
-			for i in 0 ..< n {
-				w := clamp(f64(widths[i]), 0.01, 0.99)
-				dt := min(abs(inc[i]), 0.5)
-				v: f64 = t < w ? 1 : -1
+		case .Triangle, .Fat_Triangle:
+			for i in 0 ..< m {
+				p := ph[i]
+				dt := min(abs(dt_of[i]), 0.5)
+				v := p < 0.25 ? 4 * p : (p < 0.75 ? 2 - 4 * p : 4 * p - 4)
 				if dt > 0 {
-					v += poly_blep(t, dt) - poly_blep(wrap(t - w), dt)
+					v += 8 * dt * (poly_blamp(wrap(p - 0.75), dt) - poly_blamp(wrap(p - 0.25), dt))
 				}
-				out[i] = f32(v - (2 * w - 1))
-				t = wrap(t + inc[i])
+				dst[i] = f32(v)
 			}
-		} else {
-			w := plain == .Pulse ? clamp(f64(o.width), 0.01, 0.99) : 0.5
-			dc := 2 * w - 1
-			for i in 0 ..< n {
-				dt := min(abs(inc[i]), 0.5)
-				v: f64 = t < w ? 1 : -1
+		case .Sawtooth, .Fat_Sawtooth:
+			for i in 0 ..< m {
+				dt := min(abs(dt_of[i]), 0.5)
+				s := wrap(ph[i] + 0.5)
+				v := 2 * s - 1
 				if dt > 0 {
-					v += poly_blep(t, dt) - poly_blep(wrap(t - w), dt)
+					v -= poly_blep(s, dt)
 				}
-				out[i] = f32(v - dc)
-				t = wrap(t + inc[i])
+				dst[i] = f32(v)
+			}
+		case .Square, .Fat_Square, .Pulse:
+			if pulse_widths {
+				duty := widths[start:][:m]
+				for i in 0 ..< m {
+					p := ph[i]
+					pw := clamp(f64(duty[i]), 0.01, 0.99)
+					dt := min(abs(dt_of[i]), 0.5)
+					v: f64 = p < pw ? 1 : -1
+					if dt > 0 {
+						v += poly_blep(p, dt) - poly_blep(wrap(p - pw), dt)
+					}
+					dst[i] = f32(v - (2 * pw - 1))
+				}
+			} else {
+				for i in 0 ..< m {
+					p := ph[i]
+					dt := min(abs(dt_of[i]), 0.5)
+					v: f64 = p < w ? 1 : -1
+					if dt > 0 {
+						v += poly_blep(p, dt) - poly_blep(wrap(p - w), dt)
+					}
+					dst[i] = f32(v - dc)
+				}
 			}
 		}
 	}
