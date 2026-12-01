@@ -504,6 +504,7 @@ engine_init :: proc(e: ^Engine, s: ^song.Song, pool: ^common.Work_Pool = nil, ma
 		w.keys = make([]f32, 2 * BLOCK)
 		w.gains = make([]f32, BLOCK)
 		_ = virtual.arena_init_growing(&w.temp)
+		w.temp.flags = {.Single_Thread} // its worker's alone
 	}
 	mix_init(e)
 	// what a Row plays: the engine's own instruments
@@ -1323,7 +1324,7 @@ flow_take :: proc(e: ^Engine) -> bool {
 // A worker's temp memory emptied, when a node used it (emptying zeroes it).
 @(private = "file")
 temp_reset :: #force_inline proc(w: ^Worker) {
-	if w.temp.total_used > 0 {
+	if virtual.arena_total_used(&w.temp) > 0 {
 		free_all(virtual.arena_allocator(&w.temp))
 	}
 }

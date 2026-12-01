@@ -290,7 +290,7 @@ bank_view :: proc(dst, src: ^Bank, sets: []Set_Id) {
 		}
 		append(&dst.sets, Sample_Set{set.id, set.name, {z0, set.zones.count}, set.stamp})
 	}
-	slice.stable_sort_by(dst.sets[:], proc(a, b: Sample_Set) -> bool {return a.id < b.id})
+	slice.sort_by(dst.sets[:], proc(a, b: Sample_Set) -> bool {return a.id < b.id})
 }
 
 // The set named `name`, its newest declaration (a set declared again when

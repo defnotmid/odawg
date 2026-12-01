@@ -1413,7 +1413,7 @@ index_notes :: proc(song: ^Song, work: ^Work) {
 // The regions by part, then start (the transitions' were added after the
 // parts' own).
 sort_regions :: proc(song: ^Song) {
-	slice.stable_sort_by(song.regions[:], proc(a, b: Region) -> bool {
+	slice.sort_by(song.regions[:], proc(a, b: Region) -> bool {
 		return a.part < b.part || (a.part == b.part && a.start < b.start)
 	})
 }

@@ -154,7 +154,7 @@ test_spec_init_allocator :: proc(t: ^testing.T) {
 	s: Spec
 	spec_init(&s, a)
 	for f in reflect.struct_fields_zipped(Spec) {
-		if _, table := runtime.type_info_base(f.type).variant.(runtime.Type_Info_Dynamic_Array); !table {
+		if _, table := runtime.type_info_base(f.type).variant.(^runtime.Type_Info_Dynamic_Array); !table {
 			continue
 		}
 		raw := (^runtime.Raw_Dynamic_Array)(uintptr(&s) + f.offset)

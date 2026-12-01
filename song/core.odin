@@ -407,7 +407,7 @@ notes_by_time :: proc(s: ^Song) {
 		append(&s.by_time, i32(i))
 	}
 	context.user_ptr = s
-	slice.stable_sort_by(s.by_time[:], proc(a, b: i32) -> bool {
+	slice.sort_by(s.by_time[:], proc(a, b: i32) -> bool {
 		s := (^Song)(context.user_ptr)
 		ta, tb := s.notes.time[a], s.notes.time[b]
 		if ta != tb {

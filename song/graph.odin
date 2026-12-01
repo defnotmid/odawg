@@ -271,7 +271,7 @@ master_node :: proc(s: ^Song) -> i32 {return i32(len(s.nodes) - 1)}
 // The edges by where they go, then where they come from: a node's inputs
 // are one run, summed in that order every time.
 graph_sort_edges :: proc(s: ^Song) {
-	slice.stable_sort_by(s.edges[:], proc(a, b: Edge) -> bool {
+	slice.sort_by(s.edges[:], proc(a, b: Edge) -> bool {
 		return a.to < b.to || (a.to == b.to && a.from < b.from)
 	})
 }

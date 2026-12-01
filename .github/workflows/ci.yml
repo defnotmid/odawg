@@ -14,7 +14,7 @@ concurrency:
 
 env:
   # The Odin nightly odawg is developed against (same pin as onimite).
-  ODIN_VERSION: dev-2026-11a
+  ODIN_VERSION: dev-2026-12
 
 # odawg reads oicut (audio decoding and WAV writing) through
 # `-collection:deps=..`, and its CLI (tools/odawg) reads odawg itself as
@@ -50,7 +50,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: defnotmid/oicut
-          ref: v0.1.0
+          ref: v0.1.16
           path: oicut
 
       - name: Cache Odin
@@ -137,7 +137,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: defnotmid/oicut
-          ref: v0.1.0
+          ref: v0.1.16
           path: oicut
 
       - name: Cache Odin
