@@ -86,19 +86,25 @@ test_blocks :: proc(t: ^testing.T) {
 }
 
 // On any number of lanes, or one, the export is the same stream, to the
-// sample, stems and all: which thread renders a node, and when, changes
-// nothing.
+// sample, stems and all, from the start or from an exact seek: which thread
+// renders a node, and when, changes nothing.
 @(test)
 test_threads :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	defer virtual.arena_destroy(&arena)
 	s := compose(t, &arena)
+	FROM :: 7.3 // inside section b, from 4.8 s
 	one := output_from_song(s, {stems = true})
 	defer output_destroy(&one)
+	cut := output_from_song(s, {from = FROM, stems = true})
+	defer output_destroy(&cut)
 	for lanes in ([]int{2, 3, 6, 17}) {
 		many := output_on_lanes(s, {stems = true}, lanes)
 		defer output_destroy(&many)
 		testing.expectf(t, slice.equal(one.slab, many.slab), "on %d lanes the export differs", lanes)
+		cut_many := output_on_lanes(s, {from = FROM, stems = true}, lanes)
+		defer output_destroy(&cut_many)
+		testing.expectf(t, slice.equal(cut.slab, cut_many.slab), "on %d lanes the export from an exact seek differs", lanes)
 	}
 }
 

@@ -80,6 +80,7 @@ Engine :: struct {
 	rings:     []f32,
 	cursor:    i64, // the song sample of the next output (a walk's first while it renders)
 	ahead:     i64, // how far the nodes run ahead of it: the master's lookahead, primed at a seek
+	join:      []i64, // per node: where a seek's walk starts it (the engine's: a walk empties its workers' temp memory)
 	flow:      Flow,
 	workers:   []^Worker, // scratch, one a loop (a lane's): more only when more lanes walk it than ever have
 	graph_size: int, // a worker's graph scratch
@@ -503,6 +504,7 @@ engine_init :: proc(e: ^Engine, s: ^song.Song, mastering := Mastering{}) -> bool
 		buffers_grow(&e.buffers)
 	}
 	e.dirty = make([]bool, RING * CHUNK_BLOCKS * len(s.nodes))
+	e.join = make([]i64, len(s.nodes))
 	// a worker to start with; a walk on more lanes adds theirs
 	e.graph_size = graph_total
 	workers_fit(e, 1)
@@ -1379,10 +1381,9 @@ engine_seek :: proc(e: ^Engine, at: i64, exact: bool) {
 	// lookahead reads at `at` was made, at a stream's start too (from before
 	// sample 0: silence). Exact: as far back as its effects' memory and that
 	// of everything after it need, never before a stream from 0 starts it.
-	join: []i64
+	join := e.join
 	span := [2]i64{at, at} // lane 0's `at` and where its walk starts, every lane's
 	if lane == 0 {
-		join = make([]i64, len(e.nodes), context.temp_allocator)
 		for nd, k in e.nodes {
 			need := nd.lead + i64(nd.latency)
 			join[k] = exact ? max(at - max(nd.pre, need), -need) : at - need
