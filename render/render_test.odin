@@ -7,7 +7,7 @@ import "core:testing"
 import base "../base"
 import spec "../spec"
 import song "../song"
-import common "deps:oicut/common"
+import work "deps:oplat/work"
 
 @(private = "file")
 SPEC :: `{ key: "A minor", seed: 5, sections: [
@@ -38,7 +38,7 @@ test_render :: proc(t: ^testing.T) {
 	defer output_destroy(&one)
 	tp2 := test_pool(8)
 	defer test_pool_free(tp2)
-	many := output_from_song(s, {pool = &tp2.work_pool})
+	many := output_from_song(s, {pool = tp2})
 	defer output_destroy(&many)
 	testing.expect_value(t, one.frames, many.frames)
 	same := true
@@ -98,22 +98,22 @@ test_threads :: proc(t: ^testing.T) {
 	for threads in ([]int{1, 2, 5, 16}) {
 		tp := test_pool(threads)
 		defer test_pool_free(tp)
-		many := output_from_song(s, {pool = &tp.work_pool, stems = true})
+		many := output_from_song(s, {pool = tp, stems = true})
 		defer output_destroy(&many)
 		testing.expectf(t, slice.equal(one.slab, many.slab), "on a pool of %d threads the export differs", threads)
 	}
 }
 
-// A pool of `threads` workers for a test (oicut's reference Work_Pool); a
+// A pool of `threads` workers for a test (oplat's work.Pool); a
 // test's own, since a pool is never run reentrantly.
-test_pool :: proc(threads: int) -> ^common.Static_Pool {
-	p := new(common.Static_Pool)
-	common.init_static_pool(p, threads)
+test_pool :: proc(threads: int) -> ^work.Pool {
+	p := new(work.Pool)
+	work.pool_init(p, threads)
 	return p
 }
 
-test_pool_free :: proc(p: ^common.Static_Pool) {
-	common.destroy_static_pool(p)
+test_pool_free :: proc(p: ^work.Pool) {
+	work.pool_destroy(p)
 	free(p)
 }
 
@@ -147,13 +147,13 @@ test_master :: proc(t: ^testing.T) {
 	devices, chain, master, gain := len(s.devices), len(s.chain), s.master, s.master_gain
 	tp3 := test_pool(4)
 	defer test_pool_free(tp3)
-	l := master_export(s, {pool = &tp3.work_pool}, .Streaming, {})
+	l := master_export(s, {pool = tp3}, .Streaming, {})
 	testing.expectf(t, math.abs(l.integrated + 14) < 0.5, "%f LUFS", l.integrated)
 	testing.expectf(t, l.true_peak <= -0.9, "%f dBTP", l.true_peak)
 	testing.expect(t, len(s.devices) == devices && len(s.chain) == chain && s.master == master && s.master_gain == gain, "mastering changed the song")
 	tp4 := test_pool(4)
 	defer test_pool_free(tp4)
-	again := master_export(s, {pool = &tp4.work_pool}, .Streaming, {})
+	again := master_export(s, {pool = tp4}, .Streaming, {})
 	testing.expectf(t, again.integrated == l.integrated, "mastered again: %f LUFS, first %f", again.integrated, l.integrated)
 }
 

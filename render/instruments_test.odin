@@ -111,7 +111,7 @@ test_seek_is_straight :: proc(t: ^testing.T) {
 	FROM :: 5.37
 	tp7 := test_pool(3)
 	defer test_pool_free(tp7)
-	cut := output_from_song(s, {from = FROM, to = base.seconds_from_samples(i64(straight.frames)), pool = &tp7.work_pool, stems = true})
+	cut := output_from_song(s, {from = FROM, to = base.seconds_from_samples(i64(straight.frames)), pool = tp7, stems = true})
 	defer output_destroy(&cut)
 	offset := int(math.round(FROM * RATE))
 	testing.expect_value(t, cut.frames, straight.frames - offset)
@@ -244,7 +244,7 @@ test_clip :: proc(t: ^testing.T) {
 	straight := output_from_song(&m, {})
 	tp8 := test_pool(3)
 	defer test_pool_free(tp8)
-	cut := output_from_song(&m, {from = 37, to = base.seconds_from_samples(i64(straight.frames)), pool = &tp8.work_pool})
+	cut := output_from_song(&m, {from = 37, to = base.seconds_from_samples(i64(straight.frames)), pool = tp8})
 	worst := seek_differs(straight, cut, 37)
 	testing.expectf(t, worst == 0, "from a seek the clip differs by %g", worst)
 	// silent before its start; then the source from its offset, faded in
@@ -380,7 +380,7 @@ test_song_placed_sounds_alone :: proc(t: ^testing.T) {
 		got := make([]f32, 2 * placed.frames)
 		tp := test_pool(threads)
 		defer test_pool_free(tp)
-		export_song(&m, {to = length, pool = threads > 0 ? &tp.work_pool : nil}, {&got, proc(data: rawptr, at: i64, l, r: []f32, stems: [][2][]f32) {
+		export_song(&m, {to = length, pool = threads > 0 ? tp : nil}, {&got, proc(data: rawptr, at: i64, l, r: []f32, stems: [][2][]f32) {
 			got := (^[]f32)(data)^
 			for i in 0 ..< len(l) {
 				if k := 2 * (int(at) + i); k + 1 < len(got) {
@@ -466,7 +466,7 @@ test_clip_rate :: proc(t: ^testing.T) {
 		straight := output_from_song(&m, {})
 		tp9 := test_pool(3)
 		defer test_pool_free(tp9)
-		cut := output_from_song(&m, {from = 3.7, to = base.seconds_from_samples(i64(straight.frames)), pool = &tp9.work_pool})
+		cut := output_from_song(&m, {from = 3.7, to = base.seconds_from_samples(i64(straight.frames)), pool = tp9})
 		worst := seek_differs(straight, cut, 3.7)
 		testing.expectf(t, worst == 0, "rate %v: from a seek the clip differs by %g", rate, worst)
 		// past the declick fades, the source at offset + k * rate (a 2x clip
@@ -624,7 +624,7 @@ test_layers :: proc(t: ^testing.T) {
 	FROM :: 0.37
 	tp10 := test_pool(3)
 	defer test_pool_free(tp10)
-	seg := output_from_song(s, {from = FROM, to = base.seconds_from_samples(i64(out.frames)), pool = &tp10.work_pool, stems = true})
+	seg := output_from_song(s, {from = FROM, to = base.seconds_from_samples(i64(out.frames)), pool = tp10, stems = true})
 	defer output_destroy(&seg)
 	worst := seek_differs(out, seg, FROM)
 	testing.expectf(t, worst == 0, "from a seek it differs by %g", worst)
@@ -713,7 +713,7 @@ test_nested_layers :: proc(t: ^testing.T) {
 	FROM :: 0.37
 	tp := test_pool(3)
 	defer test_pool_free(tp)
-	seg := output_from_song(s, {from = FROM, to = base.seconds_from_samples(i64(out.frames)), pool = &tp.work_pool, stems = true})
+	seg := output_from_song(s, {from = FROM, to = base.seconds_from_samples(i64(out.frames)), pool = tp, stems = true})
 	defer output_destroy(&seg)
 	worst := seek_differs(out, seg, FROM)
 	testing.expectf(t, worst == 0, "from a seek it differs by %g", worst)

@@ -6,7 +6,7 @@ import analyze "../analyze"
 import base "../base"
 import device "../device"
 import song "../song"
-import common "deps:oicut/common"
+import work "deps:oplat/work"
 import "core:sync"
 
 // Tables: what is read of a song at random (a lane's peaks, a video frame's
@@ -302,7 +302,7 @@ table_stale :: proc(s: ^song.Song, t: ^Table) -> bool {
 // has them (past their end reads as silence, as past the song does). Each
 // row reads its window straight from the slices; the tables fill side by
 // side on the caller's pool (nil: in turn on the caller's thread).
-tables_fill :: proc(s: ^song.Song, tables: []^Table, mix: [2][]f32, parts: [][2][]f32, pool: ^common.Work_Pool = nil) {
+tables_fill :: proc(s: ^song.Song, tables: []^Table, mix: [2][]f32, parts: [][2][]f32, pool: ^work.Pool = nil) {
 	Fill :: struct {
 		table:  ^Table,
 		source: [2][]f32,
@@ -342,7 +342,7 @@ tables_fill :: proc(s: ^song.Song, tables: []^Table, mix: [2][]f32, parts: [][2]
 	if pool == nil || len(jobs) <= 1 {
 		each(&fills, 0, 1)
 	} else {
-		pool.run(pool, len(jobs), each, &fills)
+		_ = work.run(pool, len(jobs), each, &fills)
 	}
 	for t in tables {
 		t.version = s != nil ? source_version(s, stem_from_id(s, t.source)) : 1
@@ -520,7 +520,7 @@ tables_fill_rows :: proc(b: ^Tables_Build) {
 
 // Fills every table in `tables` from one streamed export of the song (on
 // `pool`, as export_song's).
-tables_build :: proc(s: ^song.Song, tables: []^Table, pool: ^common.Work_Pool = nil) {
+tables_build :: proc(s: ^song.Song, tables: []^Table, pool: ^work.Pool = nil) {
 	if len(tables) == 0 {
 		return
 	}

@@ -10,7 +10,7 @@ import "core:mem"
 import "core:mem/virtual"
 import "core:os"
 import "core:strings"
-import common "deps:oicut/common"
+import work "deps:oplat/work"
 import "core:sync"
 
 // Loading: a set's files decoded (by oicut's audio, any format it reads),
@@ -384,7 +384,7 @@ SCRATCH_KEPT :: 16 * mem.Megabyte
 // Decodes the jobs on every core (a scratch arena each thread, reused from
 // file to file, gone when the files are).
 @(private = "file")
-decode_all :: proc(jobs: []Decode_Job, pool: ^common.Work_Pool) {
+decode_all :: proc(jobs: []Decode_Job, pool: ^work.Pool) {
 	run :: proc(j: ^Decode_Job) {
 		if j.file < 0 {
 			return
@@ -492,7 +492,7 @@ decode_all :: proc(jobs: []Decode_Job, pool: ^common.Work_Pool) {
 	if pool == nil || len(jobs) <= 1 {
 		each(&decodes, 0, 1)
 	} else {
-		pool.run(pool, len(jobs), each, &decodes)
+		_ = work.run(pool, len(jobs), each, &decodes)
 	}
 }
 

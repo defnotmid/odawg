@@ -7,7 +7,7 @@ import "core:mem/virtual"
 import "core:slice"
 import "core:strings"
 import "core:sync"
-import common "deps:oicut/common"
+import work "deps:oplat/work"
 import base "../base"
 import device "../device"
 import dsp "../dsp"
@@ -31,7 +31,7 @@ import song "../song"
 //
 // It renders a chunk at a time: every node its chunks' blocks in a row, each
 // chunk once what feeds it has made it. On the caller's pool (a
-// common.Work_Pool it lends: the engine owns no threads), a walk is one
+// work.Pool it lends: the engine owns no threads), a walk is one
 // `run` of loops, each taking whatever node's next chunk is ready, so nodes
 // run ahead of the slowest, up to RING chunks past the last one taken (handed
 // on, in order, as it is made); a loop sleeps only when no node can go on. A
@@ -81,7 +81,7 @@ Engine :: struct {
 	rings:     []f32,
 	cursor:    i64, // the song sample of the next output (a walk's first while it renders)
 	ahead:     i64, // how far the nodes run ahead of it: the master's lookahead, primed at a seek
-	pool:      ^common.Work_Pool, // the caller's (nil: the caller's thread alone)
+	pool:      ^work.Pool, // the caller's (nil: the caller's thread alone)
 	flow:      Flow,
 	workers:   []Worker, // scratch, one a loop
 	master:    Master_Run, // the song's master: its gain, chain, lookahead, what it measured
@@ -337,7 +337,7 @@ Fx_Run :: struct {
 // caller's thread or, lent, the caller's pool (a map of loops each walk), its
 // master mastered as `mastering` says (none: the song's own). Don't render
 // from a range the same pool is running.
-engine_init :: proc(e: ^Engine, s: ^song.Song, pool: ^common.Work_Pool = nil, mastering := Mastering{}) -> bool {
+engine_init :: proc(e: ^Engine, s: ^song.Song, pool: ^work.Pool = nil, mastering := Mastering{}) -> bool {
 	e.song = s
 	e.env = song.voice_env(s)
 	if len(s.nodes) == 0 {
@@ -1485,7 +1485,7 @@ walk :: proc(e: ^Engine, n: int, master: bool, out: Walk_Out) {
 	for k in e.order {
 		flow_try(e, int(k))
 	}
-	e.pool.run(e.pool, len(e.workers), flow_range, e)
+	_ = work.run(e.pool, len(e.workers), flow_range, e)
 	e.cursor += i64(n)
 }
 

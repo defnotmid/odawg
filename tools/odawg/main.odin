@@ -29,7 +29,7 @@ import song "deps:odawg/song"
 import spec "deps:odawg/spec"
 import tempo "deps:odawg/tempo"
 import theory "deps:odawg/theory"
-import common "deps:oicut/common"
+import work "deps:oplat/work"
 
 Args :: struct {
 	positional: [dynamic]string,
@@ -43,7 +43,7 @@ Args :: struct {
 	verify:     bool,
 	balance:    bool,
 	threads:    int,
-	pool:       ^common.Work_Pool, // the app's one pool, lent to everything it runs (nil: --threads 1)
+	pool:       ^work.Pool, // the app's one pool, lent to everything it runs (nil: --threads 1)
 }
 
 // The flags as rows: their spellings, what they hold (a text and a number
@@ -130,22 +130,25 @@ main :: proc() {
 	// the app's one pool, lent to every render, table fill and load (the
 	// caller's thread is one of --threads; 0: one per core)
 	threads := a.threads > 0 ? a.threads : os.get_processor_core_count()
-	pool: common.Static_Pool
-	if threads > 1 {
-		common.init_static_pool(&pool, threads - 1)
-		a.pool = &pool.work_pool
+	pool: work.Pool
+	if threads > 1 && work.pool_init(&pool, threads - 1) {
+		a.pool = &pool
 	}
 	for c in COMMAND_TABLE {
 		if c.name == argv[0] {
 			ok := c.run(&a)
-			common.destroy_static_pool(&pool)
+			if a.pool != nil {
+				work.pool_destroy(&pool)
+			}
 			if !ok {
 				os.exit(1)
 			}
 			return
 		}
 	}
-	common.destroy_static_pool(&pool)
+	if a.pool != nil {
+		work.pool_destroy(&pool)
+	}
 	fmt.eprintfln("odawg: no command %q", argv[0])
 	usage()
 	os.exit(2)

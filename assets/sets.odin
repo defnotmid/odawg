@@ -7,7 +7,7 @@ import "core:strings"
 import base "../base"
 import device "../device"
 import spec "../spec"
-import common "deps:oicut/common"
+import work "deps:oplat/work"
 
 // Sample sets from wherever a song's are: the register's (pinned, fetched
 // on first use), a set the song brings (`sets = { my_kit = { pads = ... } }`)
@@ -40,7 +40,7 @@ Bank_Host :: struct {
 	pinning: bool,
 	verify:  bool,
 	fetched: string,
-	pool:    ^common.Work_Pool, // the host's threads, lent to decode on (nil: the caller's alone)
+	pool:    ^work.Pool, // the host's threads, lent to decode on (nil: the caller's alone)
 }
 
 Host_Read :: enum u8 {

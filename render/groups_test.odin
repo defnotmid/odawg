@@ -95,7 +95,7 @@ test_groups_laned :: proc(t: ^testing.T) {
 		for threads in ([]int{1, 3, 8}) {
 			tp := test_pool(threads)
 			defer test_pool_free(tp)
-			many := output_from_song(laned, {pool = &tp.work_pool})
+			many := output_from_song(laned, {pool = tp})
 			testing.expectf(t, slice.equal(got.slab, many.slab), "machine %v: on %d threads the song differs", machine, threads)
 		}
 		if machine {
@@ -147,7 +147,7 @@ test_groups_choke :: proc(t: ^testing.T) {
 	for threads in ([]int{1, 3, 8}) {
 		tp := test_pool(threads)
 		defer test_pool_free(tp)
-		many := output_from_song(s, {pool = &tp.work_pool})
+		many := output_from_song(s, {pool = tp})
 		testing.expectf(t, slice.equal(whole.slab, many.slab), "on %d threads the song differs", threads)
 	}
 	e: Engine

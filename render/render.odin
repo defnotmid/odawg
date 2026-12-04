@@ -7,7 +7,7 @@
 package odawg_render
 
 import "core:math"
-import common "deps:oicut/common"
+import work "deps:oplat/work"
 import base "../base"
 import device "../device"
 import song "../song"
@@ -17,7 +17,7 @@ RATE :: base.RATE
 Options :: struct {
 	from:    base.Seconds, // song seconds
 	to:      base.Seconds, // song seconds; <= from: the song's end and its tail
-	pool:    ^common.Work_Pool, // the caller's threads (nil: the caller's alone)
+	pool:    ^work.Pool, // the caller's threads (nil: the caller's alone)
 	stems:   bool, // hand each stem (stem_count: the parts, the returns, the buses; what the master sums) to the sink too
 	mastering: Mastering, // a target's master in place of the song's (master_export)
 }

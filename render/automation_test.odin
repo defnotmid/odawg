@@ -97,7 +97,7 @@ test_automation_exact :: proc(t: ^testing.T) {
 	for threads in ([]int{1, 3, 8}) {
 		tp := test_pool(threads)
 		defer test_pool_free(tp)
-		many := output_from_song(s, {pool = &tp.work_pool, stems = true})
+		many := output_from_song(s, {pool = tp, stems = true})
 		defer output_destroy(&many)
 		testing.expectf(t, slice.equal(whole.slab, many.slab), "on %d threads the song differs", threads)
 	}

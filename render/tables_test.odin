@@ -47,7 +47,7 @@ test_tables :: proc(t: ^testing.T) {
 	tables := []^Table{&energy, &spectrum, &peaks}
 	tp11 := test_pool(4)
 	defer test_pool_free(tp11)
-	tables_build(s, tables, &tp11.work_pool)
+	tables_build(s, tables, tp11)
 	testing.expect(t, !table_stale(s, &energy))
 	whole := output_from_song(s, {to = base.seconds_from_samples(i64(energy.frames)), stems = true})
 	defer output_destroy(&whole)
@@ -161,10 +161,10 @@ test_tables_shape :: proc(t: ^testing.T) {
 	table_init(&mix, s, .Peaks, 0, 256, 1, allocator = context.temp_allocator)
 	tp12 := test_pool(3)
 	defer test_pool_free(tp12)
-	tables_build(s, {&lead, &mix}, &tp12.work_pool)
+	tables_build(s, {&lead, &mix}, tp12)
 	tp13 := test_pool(2)
 	defer test_pool_free(tp13)
-	whole := output_from_song(s, {to = base.seconds_from_samples(i64(lead.frames)), stems = true, pool = &tp13.work_pool}, context.temp_allocator)
+	whole := output_from_song(s, {to = base.seconds_from_samples(i64(lead.frames)), stems = true, pool = tp13}, context.temp_allocator)
 	st := whole.stems[song.part_index(s, "lead")]
 	worst: f32
 	rows := 0
@@ -202,7 +202,7 @@ test_tables_shape :: proc(t: ^testing.T) {
 	}
 	tp14 := test_pool(3)
 	defer test_pool_free(tp14)
-	export_into(s, {pool = &tp14.work_pool}, into_mix, into_parts)
+	export_into(s, {pool = tp14}, into_mix, into_parts)
 	for v, i in into_mix[0] {
 		same_samples := v == whole.left[i] && into_parts[0][1][i] == whole.stems[0][1][i]
 		if !same_samples {

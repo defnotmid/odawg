@@ -15,7 +15,7 @@ import render "../render"
 import song "../song"
 import spec "../spec"
 import wav "deps:oicut/audio/wav"
-import common "deps:oicut/common"
+import work "deps:oplat/work"
 
 // A mono 16-bit WAV at `rate` of `frames` frames of a sine at `hz`.
 @(private = "file")
@@ -740,13 +740,13 @@ test_load_on_a_pool :: proc(t: ^testing.T) {
 				return {}, .Declined
 			},
 		}
-		pool: common.Static_Pool
+		pool: work.Pool
 		if threads > 0 {
-			common.init_static_pool(&pool, threads)
-			host.pool = &pool.work_pool
+			testing.expect(t, work.pool_init(&pool, threads))
+			host.pool = &pool
 		}
 		defer if threads > 0 {
-			common.destroy_static_pool(&pool)
+			work.pool_destroy(&pool)
 		}
 		testing.expect(t, bank_declare_spec(&bank, sp, &findings, &host))
 		set, found := device.bank_set_from_name(&bank, spec.asset_key(sp, "tones"))

@@ -65,7 +65,7 @@ test_analyzer_is_table :: proc(t: ^testing.T) {
 	testing.expect(t, song.song_from_spec(sp, s))
 	tp1 := test_pool(2)
 	defer test_pool_free(tp1)
-	whole := output_from_song(s, {pool = &tp1.work_pool})
+	whole := output_from_song(s, {pool = tp1})
 	STEP :: 4800
 	kinds := [3]Table_Kind{.Bands, .Stereo, .Crest}
 	for kind in kinds {

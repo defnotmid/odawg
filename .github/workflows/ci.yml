@@ -16,11 +16,11 @@ env:
   # The Odin nightly odawg is developed against (same pin as onimite).
   ODIN_VERSION: dev-2026-12
 
-# odawg reads oicut (audio decoding and WAV writing) through
-# `-collection:deps=..`, and its CLI (tools/odawg) reads odawg itself as
-# deps:odawg, so the job checks both out side by side:
-#   $GITHUB_WORKSPACE/{odawg,oicut}
-# oicut is pinned to a tag (README.md names the same one).
+# odawg reads oicut (audio decoding and WAV writing) and oplat (work/, its
+# task pool) through `-collection:deps=..`, and its CLI (tools/odawg) reads
+# odawg itself as deps:odawg, so the job checks them out side by side:
+#   $GITHUB_WORKSPACE/{odawg,oicut,oplat}
+# oicut and oplat are pinned to tags (README.md names the same ones).
 #
 # Everything runs headless: the tests (make test), then every example song
 # rendered by the CLI. Ten of the fifteen play sample sets and SFZ libraries,
@@ -50,8 +50,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: defnotmid/oicut
-          ref: v0.1.16
+          ref: v0.1.18
           path: oicut
+      - uses: actions/checkout@v4
+        with:
+          repository: defnotmid/oplat
+          ref: v0.1.15
+          path: oplat
 
       - name: Cache Odin
         id: odin-cache
@@ -137,8 +142,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: defnotmid/oicut
-          ref: v0.1.16
+          ref: v0.1.18
           path: oicut
+      - uses: actions/checkout@v4
+        with:
+          repository: defnotmid/oplat
+          ref: v0.1.15
+          path: oplat
 
       - name: Cache Odin
         id: odin-cache

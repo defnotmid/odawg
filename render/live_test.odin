@@ -166,7 +166,7 @@ test_live_threads :: proc(t: ^testing.T) {
 	tp := test_pool(4)
 	defer test_pool_free(tp)
 	e: Engine
-	testing.expect(t, engine_init(&e, s, &tp.work_pool))
+	testing.expect(t, engine_init(&e, s, tp))
 	defer engine_destroy(&e)
 	Host :: struct {
 		s:    ^song.Song,
