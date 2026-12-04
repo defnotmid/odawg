@@ -14,7 +14,7 @@ import "core:sync"
 // mix (after the master) or of one part's stem, shaped like what they
 // measure: rows only where the source sounds (its regions and their tails;
 // the mix: every part's), none for silence. One streamed export fills
-// every table asked for together, on every core, and nothing of the sound
+// every table asked for together, on the caller's lanes, and nothing of the sound
 // is kept: a table holds what was measured. A table is filled at its
 // source's version (song.versions): a command that changes the source makes
 // it stale, and the next build fills it again.
@@ -301,50 +301,49 @@ table_stale :: proc(s: ^song.Song, t: ^Table) -> bool {
 // parts a table reads), each from song sample 0 and as long as the caller
 // has them (past their end reads as silence, as past the song does). Each
 // row reads its window straight from the slices; the tables fill side by
-// side on the caller's pool (nil: in turn on the caller's thread).
-tables_fill :: proc(s: ^song.Song, tables: []^Table, mix: [2][]f32, parts: [][2][]f32, pool: ^work.Pool = nil) {
+// side on the caller's lanes. Lane code: lane 0's tables and samples.
+tables_fill :: proc(s: ^song.Song, tables: []^Table, mix: [2][]f32, parts: [][2][]f32) {
 	Fill :: struct {
 		table:   ^Table,
 		source:  [2][]f32,
 		version: u32, // the table's once filled
 	}
-	jobs := make([]Fill, len(tables), context.temp_allocator)
-	for t, k in tables {
-		src := mix
-		stem := stem_from_id(s, t.source)
-		if stem != STEM_MIX {
-			src = stem >= 0 && int(stem) < len(parts) ? parts[stem] : {}
-		}
-		jobs[k] = {t, src, s != nil ? source_version(s, stem) : 1}
-	}
-	// a table's version is its fill's to set, so one a stop leaves unfilled
-	// stays as old as it was
-	run :: proc(j: ^Fill) {
-		table_fill_steps(j.table, 0, max(int), 0, j.source[0], j.source[1])
-		j.table.version = j.version
-	}
-	// the jobs by a shared cursor (their sizes differ: a spectrum's rows cost
-	// more than a level's), a scratch arena each, on the caller's pool's lanes
+	// the jobs, lane 0's, by a shared cursor (their sizes differ: a
+	// spectrum's rows cost more than a level's), a scratch arena each
 	Fills :: struct {
 		jobs: []Fill,
 		next: int,
-		run:  proc(j: ^Fill),
 	}
-	fills := Fills{jobs, 0, run}
-	each :: proc(data: rawptr, lane, lanes: int) {
-		f := (^Fills)(data)
-		for !work.stopped() {
-			i := sync.atomic_add(&f.next, 1)
-			if i >= len(f.jobs) {
-				return
+	lane, _ := work.lane_here()
+	fills: Fills
+	f := &fills
+	if lane == 0 {
+		fills.jobs = make([]Fill, len(tables), context.temp_allocator)
+		for t, k in tables {
+			src := mix
+			stem := stem_from_id(s, t.source)
+			if stem != STEM_MIX {
+				src = stem >= 0 && int(stem) < len(parts) ? parts[stem] : {}
 			}
-			scratch: virtual_scratch
-			context.temp_allocator = scratch_begin(&scratch)
-			f.run(&f.jobs[i])
-			scratch_end(&scratch)
+			fills.jobs[k] = {t, src, s != nil ? source_version(s, stem) : 1}
 		}
 	}
-	work.lanes(pool, len(jobs), each, &fills)
+	work.lane_broadcast(&f)
+	for !work.stopped() {
+		i := sync.atomic_add(&f.next, 1)
+		if i >= len(f.jobs) {
+			break
+		}
+		j := &f.jobs[i]
+		scratch: virtual_scratch
+		context.temp_allocator = scratch_begin(&scratch)
+		table_fill_steps(j.table, 0, max(int), 0, j.source[0], j.source[1])
+		// a table's version is its fill's to set, so one a stop leaves
+		// unfilled stays as old as it was
+		j.table.version = j.version
+		scratch_end(&scratch)
+	}
+	work.lane_sync() // every claimed job done before lane 0's jobs go
 }
 
 // The samples a row of `t` reads from its step's start.
@@ -516,14 +515,19 @@ tables_fill_rows :: proc(b: ^Tables_Build) {
 	}
 }
 
-// Fills every table in `tables` from one streamed export of the song (on
-// `pool`, as export_song's).
-tables_build :: proc(s: ^song.Song, tables: []^Table, pool: ^work.Pool = nil) {
+// Fills every table in `tables` from one streamed export of the song. Lane
+// code, as export_song: lane 0's build, its sink, every lane's render.
+tables_build :: proc(s: ^song.Song, tables: []^Table) {
 	if len(tables) == 0 {
 		return
 	}
+	lane, _ := work.lane_here()
 	b: Tables_Build
-	tables_begin(&b, s, tables)
-	export_song(s, {to = base.seconds_from_samples(i64(b.frames)), pool = pool, stems = b.stems}, tables_sink(&b))
-	tables_end(&b)
+	if lane == 0 {
+		tables_begin(&b, s, tables)
+	}
+	export_song(s, {to = base.seconds_from_samples(i64(b.frames)), stems = b.stems}, tables_sink(&b))
+	if lane == 0 {
+		tables_end(&b)
+	}
 }

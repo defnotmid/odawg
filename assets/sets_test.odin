@@ -678,8 +678,8 @@ test_style_source_for_song_part :: proc(t: ^testing.T) {
 // chunk, freed with it. A file whose scratch passes what a thread keeps leaves
 // nothing in what follows it.
 @(test)
-test_load_on_a_pool :: proc(t: ^testing.T) {
-	root := scratch_root("pool")
+test_load_on_lanes :: proc(t: ^testing.T) {
+	root := scratch_root("lanes")
 	defer os.remove_all(root)
 	whole := sine_wav(48000, 9600, 220)
 	write(t, root, "at_rate.wav", whole)
@@ -709,7 +709,7 @@ test_load_on_a_pool :: proc(t: ^testing.T) {
 	for i in 0 ..< len(audio.other) {
 		audio.other[i] = f32(i % 50) / 100
 	}
-	load :: proc(t: ^testing.T, root: string, audio: ^Host_Audio, threads: int, big: bool) -> []Result {
+	load :: proc(t: ^testing.T, root: string, audio: ^Host_Audio, lanes: int, big: bool) -> []Result {
 		// the bank on this test's allocator, which sees any free it didn't make
 		bank: device.Bank
 		device.bank_init(&bank)
@@ -740,18 +740,26 @@ test_load_on_a_pool :: proc(t: ^testing.T) {
 				return {}, .Declined
 			},
 		}
-		pool: work.Pool
-		if threads > 0 {
-			testing.expect(t, work.pool_init(&pool, threads))
-			host.pool = &pool
-		}
-		defer if threads > 0 {
-			work.pool_destroy(&pool)
-		}
 		testing.expect(t, bank_declare_spec(&bank, sp, &findings, &host))
 		set, found := device.bank_set_from_name(&bank, spec.asset_key(sp, "tones"))
 		testing.expect(t, found)
-		testing.expect(t, bank_load(&bank, {{set = set, keys = ~bit_set[0 ..< 128;u128]{}}}, &findings, nil, &host))
+		// on `lanes` lanes, lane 0's answer
+		Load :: struct {
+			bank:     ^device.Bank,
+			set:      device.Set_Id,
+			findings: ^base.Findings,
+			host:     ^Bank_Host,
+			ok:       bool,
+		}
+		call := Load{&bank, set, &findings, &host, false}
+		work.run_lanes(lanes, proc(data: rawptr) {
+			c := (^Load)(data)
+			ok := bank_load(c.bank, {{set = c.set, keys = ~bit_set[0 ..< 128;u128]{}}}, c.findings, nil, c.host)
+			if lane, _ := work.lane_here(); lane == 0 {
+				c.ok = ok
+			}
+		}, &call)
+		testing.expect(t, call.ok)
 		testing.expectf(t, !has_code(findings, "asset_unavailable"), "%v", findings)
 		zs := set_row(&bank, set).zones
 		testing.expect_value(t, int(zs.count), len(out))
@@ -772,11 +780,11 @@ test_load_on_a_pool :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(bank.owned), len(out) - 1)
 		return out
 	}
-	serial := load(t, root, &audio, 0, false)
+	serial := load(t, root, &audio, 1, false)
 	defer delete(serial)
-	pooled := load(t, root, &audio, 4, false)
-	defer delete(pooled)
-	testing.expect(t, slice.equal(serial, pooled), "the same samples on a pool")
+	laned := load(t, root, &audio, 5, false)
+	defer delete(laned)
+	testing.expect(t, slice.equal(serial, laned), "the same samples on lanes")
 	testing.expect_value(t, serial[0].frames, i64(9600))
 	testing.expect_value(t, serial[1].frames, i64(4800)) // 0.1 s at 44100
 	testing.expect(t, serial[2].frames > 0 && serial[2].frames < 9600)
@@ -784,11 +792,11 @@ test_load_on_a_pool :: proc(t: ^testing.T) {
 	testing.expect_value(t, serial[3].frames, i64(4800))
 	testing.expect_value(t, serial[4].frames, i64(4800)) // 0.1 s at 22050
 	// the big file first: on one thread the rest follow it on the same arena
-	after_big := load(t, root, &audio, 0, true)
+	after_big := load(t, root, &audio, 1, true)
 	defer delete(after_big)
-	after_big_pooled := load(t, root, &audio, 4, true)
-	defer delete(after_big_pooled)
-	testing.expect(t, slice.equal(after_big, after_big_pooled), "the same samples on a pool, with the big file")
+	after_big_laned := load(t, root, &audio, 5, true)
+	defer delete(after_big_laned)
+	testing.expect(t, slice.equal(after_big, after_big_laned), "the same samples on lanes, with the big file")
 	testing.expect(t, slice.equal(after_big[1:], serial), "what follows the big file is as if it weren't there")
 	testing.expect(t, abs(after_big[0].frames - i64(BIG_FRAMES) * 48000 / 44100) <= 1)
 }

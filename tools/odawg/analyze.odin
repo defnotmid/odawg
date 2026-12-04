@@ -120,7 +120,7 @@ run_analyze :: proc(a: ^Args) -> bool {
 		}
 		render.tables_take(&x.tables, at, l, r, stems)
 	}}
-	render.master_export(s, {to = base.seconds_from_samples(i64(frames)), stems = true, pool = a.pool}, m, sink)
+	master_export_on_lanes(a, s, {to = base.seconds_from_samples(i64(frames)), stems = true}, m, sink)
 	render.tables_end(&x.tables)
 
 	report := Analysis_Report{song = s.name}

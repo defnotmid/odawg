@@ -56,7 +56,7 @@ ROWS :: `{ bpm: 110, seed: 5, key: "D dorian", gain_db: 0,
 // exact seek the song is what a render straight through plays there (the
 // rows' LFOs on the song clock, their memory pre-rolled), within -80 dB of
 // each stem's peak; and the same samples in 800-sample blocks and on any
-// pool. A row changes what it is put on.
+// lanes. A row changes what it is put on.
 @(test)
 test_effect_rows_exact :: proc(t: ^testing.T) {
 	arena: virtual.Arena
@@ -75,12 +75,10 @@ test_effect_rows_exact :: proc(t: ^testing.T) {
 	}
 	whole := output_from_song(s, {stems = true})
 	defer output_destroy(&whole)
-	for threads in ([]int{1, 3, 8}) {
-		tp := test_pool(threads)
-		defer test_pool_free(tp)
-		many := output_from_song(s, {pool = tp, stems = true})
+	for lanes in ([]int{2, 4, 9}) {
+		many := output_on_lanes(s, {stems = true}, lanes)
 		defer output_destroy(&many)
-		testing.expectf(t, slice.equal(whole.slab, many.slab), "on %d threads the song differs", threads)
+		testing.expectf(t, slice.equal(whole.slab, many.slab), "on %d lanes the song differs", lanes)
 	}
 	{
 		e: Engine

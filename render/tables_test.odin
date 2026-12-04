@@ -26,7 +26,7 @@ compose :: proc(t: ^testing.T, arena: ^virtual.Arena) -> ^song.Song {
 }
 
 // Every row of a table is what measuring the rendered song at that moment
-// gives, on any pool: the mix's energy and spectrum
+// gives, on any lanes: the mix's energy and spectrum
 // per frame, a part's peaks per bucket.
 @(test)
 test_tables :: proc(t: ^testing.T) {
@@ -45,9 +45,7 @@ test_tables :: proc(t: ^testing.T) {
 	defer table_destroy(&peaks)
 	testing.expect(t, table_stale(s, &energy))
 	tables := []^Table{&energy, &spectrum, &peaks}
-	tp11 := test_pool(4)
-	defer test_pool_free(tp11)
-	tables_build(s, tables, tp11)
+	tables_build_on_lanes(s, tables, 5)
 	testing.expect(t, !table_stale(s, &energy))
 	whole := output_from_song(s, {to = base.seconds_from_samples(i64(energy.frames)), stems = true})
 	defer output_destroy(&whole)
@@ -159,12 +157,8 @@ test_tables_shape :: proc(t: ^testing.T) {
 	// with the mix's table too, both its spans are the render's
 	mix: Table
 	table_init(&mix, s, .Peaks, 0, 256, 1, allocator = context.temp_allocator)
-	tp12 := test_pool(3)
-	defer test_pool_free(tp12)
-	tables_build(s, {&lead, &mix}, tp12)
-	tp13 := test_pool(2)
-	defer test_pool_free(tp13)
-	whole := output_from_song(s, {to = base.seconds_from_samples(i64(lead.frames)), stems = true, pool = tp13}, context.temp_allocator)
+	tables_build_on_lanes(s, {&lead, &mix}, 4)
+	whole := output_on_lanes(s, {to = base.seconds_from_samples(i64(lead.frames)), stems = true}, 3, context.temp_allocator)
 	st := whole.stems[song.part_index(s, "lead")]
 	worst: f32
 	rows := 0
@@ -200,9 +194,7 @@ test_tables_shape :: proc(t: ^testing.T) {
 		at := 2 * whole.frames * (1 + p)
 		part = {buf[at:][:whole.frames], buf[at + whole.frames:][:whole.frames]}
 	}
-	tp14 := test_pool(3)
-	defer test_pool_free(tp14)
-	export_into(s, {pool = tp14}, into_mix, into_parts)
+	export_into_on_lanes(s, {}, into_mix, into_parts, 4)
 	for v, i in into_mix[0] {
 		same_samples := v == whole.left[i] && into_parts[0][1][i] == whole.stems[0][1][i]
 		if !same_samples {

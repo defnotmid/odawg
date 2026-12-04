@@ -30,13 +30,13 @@ import song "../song"
 // same song.
 //
 // It renders a chunk at a time: every node its chunks' blocks in a row, each
-// chunk once what feeds it has made it. On the caller's pool (a
-// work.Pool it lends: the engine owns no threads), a walk is one
-// `run` of loops, each taking whatever node's next chunk is ready, so nodes
-// run ahead of the slowest, up to RING chunks past the last one taken (handed
-// on, in order, as it is made); a loop sleeps only when no node can go on. A
-// node's sound is its own state over its inputs, so which thread runs it, and
-// when, changes nothing: any pool, or none, gives the same stream.
+// chunk once what feeds it has made it. On the caller's lanes (oplat's work:
+// the engine starts no threads), a walk is a loop a lane, each taking
+// whatever node's next chunk is ready, so nodes run ahead of the slowest, up
+// to RING chunks past the last one taken (handed on, in order, as it is
+// made); a loop sleeps only when no node can go on. A node's sound is its own
+// state over its inputs, so which thread runs it, and when, changes nothing:
+// any number of lanes, or one, gives the same stream.
 
 BLOCK :: 1024 // what a track processes at a time (any size gives the same samples)
 CHUNK_BLOCKS :: 8 // a node's blocks in a row before what it feeds reads them
@@ -80,9 +80,9 @@ Engine :: struct {
 	rings:     []f32,
 	cursor:    i64, // the song sample of the next output (a walk's first while it renders)
 	ahead:     i64, // how far the nodes run ahead of it: the master's lookahead, primed at a seek
-	pool:      ^work.Pool, // the caller's (nil: the caller's thread alone)
 	flow:      Flow,
-	workers:   []Worker, // scratch, one a loop
+	workers:   []^Worker, // scratch, one a loop (a lane's): more only when more lanes walk it than ever have
+	graph_size: int, // a worker's graph scratch
 	master:    Master_Run, // the song's master: its gain, chain, lookahead, what it measured
 	no_master: bool, // its host runs the master itself, over what the engine gives in order
 	stem_gain: []f32, // per stem (stem_count): its placement's level, so a stem is what the master hears of it
@@ -332,11 +332,13 @@ Fx_Run :: struct {
 	state:  base.Span, // into fx_bytes
 }
 
-// Sizes the engine for a song and puts it at sample 0: rendering on the
-// caller's thread or, lent, the caller's pool (a loop a lane each walk), its
-// master mastered as `mastering` says (none: the song's own). Don't render
-// from a lane the same pool is running.
-engine_init :: proc(e: ^Engine, s: ^song.Song, pool: ^work.Pool = nil, mastering := Mastering{}) -> bool {
+// Sizes the engine for a song and puts it at sample 0, its master mastered
+// as `mastering` says (none: the song's own). One thread's call (one lane's,
+// or a thread that is no lane): its own walks, the master's lookahead
+// primed, run alone. What renders after it (engine_seek, engine_process,
+// engine_stream) is lane code, a loop a lane each walk.
+engine_init :: proc(e: ^Engine, s: ^song.Song, mastering := Mastering{}) -> bool {
+	work.lane_alone()
 	e.song = s
 	e.env = song.voice_env(s)
 	if len(s.nodes) == 0 {
@@ -501,25 +503,10 @@ engine_init :: proc(e: ^Engine, s: ^song.Song, pool: ^work.Pool = nil, mastering
 		buffers_grow(&e.buffers)
 	}
 	e.dirty = make([]bool, RING * CHUNK_BLOCKS * len(s.nodes))
-	e.pool = pool
-	// a worker a lane: as many as nodes can run at once, at most the pool's
-	// lanes as the host's thread counts them (a pool's own threads have no
-	// more; nil: one)
-	e.workers = make([]Worker, clamp(len(s.nodes), 1, work.lane_count(pool)))
-	for &w in e.workers {
-		w.graph = make([]f32, graph_total)
-		w.fx_scratch = new(device.Fx_Scratch)
-		w.scratch = make([]f32, SCRATCH)
-		w.keys = make([]f32, 2 * BLOCK)
-		w.gains = make([]f32, BLOCK)
-		_ = virtual.arena_init_growing(&w.temp)
-		w.temp.flags = {.Single_Thread} // its worker's alone
-	}
+	// a worker to start with; a walk on more lanes adds theirs
+	e.graph_size = graph_total
+	workers_fit(e, 1)
 	mix_init(e)
-	// what a Row plays: the engine's own instruments
-	for &w in e.workers {
-		w.fx_scratch.env = &e.env
-	}
 	e.master.scratch.env = &e.env
 	if len(s.placement_tempo) > 0 {
 		e.master.scratch.tempo = &s.placement_tempo[0] // the song's own (a mix's first)
@@ -529,6 +516,31 @@ engine_init :: proc(e: ^Engine, s: ^song.Song, pool: ^work.Pool = nil, mastering
 	flow_init(e, looped)
 	engine_seek(e, 0, false)
 	return true
+}
+
+// At least `count` workers, a loop's each: new ones only when more lanes
+// walk the engine than ever have, in its arena, and those it has stay where
+// they are (a seek holds worker 0 across its walks).
+@(private = "file")
+workers_fit :: proc(e: ^Engine, count: int) {
+	if count <= len(e.workers) {
+		return
+	}
+	context.allocator = virtual.arena_allocator(&e.arena)
+	workers := make([]^Worker, count)
+	copy(workers, e.workers)
+	for &w in workers[len(e.workers):] {
+		w = new(Worker)
+		w.graph = make([]f32, e.graph_size)
+		w.fx_scratch = new(device.Fx_Scratch)
+		w.fx_scratch.env = &e.env // what a Row plays: the engine's own instruments
+		w.scratch = make([]f32, SCRATCH)
+		w.keys = make([]f32, 2 * BLOCK)
+		w.gains = make([]f32, BLOCK)
+		_ = virtual.arena_init_growing(&w.temp)
+		w.temp.flags = {.Single_Thread} // its worker's alone
+	}
+	e.workers = workers
 }
 
 // The engine's copies of what an edit changes, and of the instruments.
@@ -1096,7 +1108,7 @@ engine_destroy :: proc(e: ^Engine) {
 	}
 	delete(e.buffers.slabs)
 	delete(e.buffers.free)
-	for &w in e.workers {
+	for w in e.workers {
 		virtual.arena_destroy(&w.temp)
 	}
 	virtual.arena_destroy(&e.arena)
@@ -1347,76 +1359,86 @@ flow_chunk :: proc(e: ^Engine, w: ^Worker, c: int) {
 	w.master = e.flow.master
 }
 
-// A walk's loops, one a lane, each on its lane's worker.
-@(private = "file")
-flow_lane :: proc(data: rawptr, lane, lanes: int) {
-	e := (^Engine)(data)
-	flow_loop(e, &e.workers[lane])
-}
-
 // Puts the song at sample `at`: every track's notes sounding there are
 // started and played up to it (chased), every node's effects reset to that
 // moment. Exact: each node starts as far back as its effects' memory and
 // that of everything after it need (a return as long as its reverb rings,
 // the tracks feeding it that much earlier), and the song is walked from
 // there, so what follows is what a stream from 0 would play; a scrub can
-// skip that.
+// skip that. Lane code: lane 0 starts the nodes, every lane walks; lane 0's
+// `at` and `exact` are the ones read.
 engine_seek :: proc(e: ^Engine, at: i64, exact: bool) {
-	w := &e.workers[0]
-	context.temp_allocator = virtual.arena_allocator(&w.temp)
-	defer free_all(context.temp_allocator)
+	lane, _ := work.lane_here()
+	w := e.workers[0]
+	context.temp_allocator = lane == 0 ? virtual.arena_allocator(&w.temp) : context.temp_allocator
+	defer if lane == 0 {
+		free_all(context.temp_allocator)
+	}
 	// Where each node joins the walk to `at`. A node with a lookahead (its
 	// latency) or feeding one (its lead) joins that much early, so what its
 	// lookahead reads at `at` was made, at a stream's start too (from before
 	// sample 0: silence). Exact: as far back as its effects' memory and that
 	// of everything after it need, never before a stream from 0 starts it.
-	join := make([]i64, len(e.nodes), context.temp_allocator)
-	from := at
-	for nd, k in e.nodes {
-		need := nd.lead + i64(nd.latency)
-		join[k] = exact ? max(at - max(nd.pre, need), -need) : at - need
-		from = min(from, join[k])
+	join: []i64
+	span := [2]i64{at, at} // lane 0's `at` and where its walk starts, every lane's
+	if lane == 0 {
+		join = make([]i64, len(e.nodes), context.temp_allocator)
+		for nd, k in e.nodes {
+			need := nd.lead + i64(nd.latency)
+			join[k] = exact ? max(at - max(nd.pre, need), -need) : at - need
+			span[1] = min(span[1], join[k])
+		}
+		e.cursor, e.ahead = span[1], 0
+		for &nd in e.nodes {
+			nd.started = false
+		}
+		slice.zero(e.stem_tail)
 	}
-	e.cursor, e.ahead = from, 0
-	for &nd in e.nodes {
-		nd.started = false
-	}
-	slice.zero(e.stem_tail)
+	work.lane_broadcast(&span)
+	to, from := span[0], span[1]
 	// nodes start in the walk's order: a track's groups before it (its strip
 	// reads where the notes they start end)
-	if from == at {
-		for k in e.order {
-			node_start(e, w, int(k))
+	if from == to {
+		if lane == 0 {
+			for k in e.order {
+				node_start(e, w, int(k))
+			}
 		}
 	} else {
-		// the walk to `at`, each node joining at the block its start falls in
-		for e.cursor < at {
-			n := int(min(at - e.cursor, BLOCK))
+		// the walk to `to`, each node joining at the block its start falls in
+		for e.cursor < to {
+			n := int(min(to - e.cursor, BLOCK))
 			for k in e.order {
-				if !e.nodes[k].started && e.cursor + i64(n) > join[k] {
+				if lane == 0 && !e.nodes[k].started && e.cursor + i64(n) > join[k] {
 					node_start(e, w, int(k))
 				}
 			}
 			walk(e, n, false, {})
 		}
-		// what needs no pre-roll joins at `at` itself
-		for k in e.order {
-			if !e.nodes[k].started {
-				node_start(e, w, int(k))
+		// what needs no pre-roll joins at `to` itself
+		if lane == 0 {
+			for k in e.order {
+				if !e.nodes[k].started {
+					node_start(e, w, int(k))
+				}
 			}
 		}
 	}
 	// the master takes the mix its latency ahead of what it puts out: prime
 	// its lookahead with that much (its output then is its delay)
-	master_run_reset(&e.master, at)
+	if lane == 0 {
+		master_run_reset(&e.master, to)
+	}
 	for left := e.no_master ? 0 : i64(e.master.latency); left > 0; {
 		n := int(min(left, BLOCK))
 		walk(e, n, true, {})
 		left -= i64(n)
 	}
 	// the nodes now run its lookahead ahead of the output
-	e.cursor, e.ahead = at, e.no_master ? 0 : i64(e.master.latency)
-	e.master.stats = {}
+	if lane == 0 {
+		e.cursor, e.ahead = to, e.no_master ? 0 : i64(e.master.latency)
+		e.master.stats = {}
+	}
 }
 
 // Starts node `k` at the cursor: a track's notes chased there, a node's
@@ -1452,44 +1474,56 @@ Walk_Out :: struct {
 // chunk once what feeds it has (a track its voices and chain, a bus its
 // inputs and chain), the master's last (mastered unless `no_master`;
 // `master` false: only the nodes before it, a seek's walk), each chunk handed
-// to `out` as the last node makes it. On the caller's pool, a loop a lane.
+// to `out` as the last node makes it. Lane code: lane 0 sets the walk up
+// (its `n`, `master` and `out` are the ones read), then a loop a lane, on as
+// many lanes as nodes can run at once, each with its worker; lane 0 moves
+// the cursor and every lane goes on from there.
 @(private = "file")
 walk :: proc(e: ^Engine, n: int, master: bool, out: Walk_Out) {
-	edits_apply(e)
+	lane, lanes := work.lane_here()
 	f := &e.flow
-	chunks := (n + CHUNK - 1) / CHUNK
-	f.chunks, f.frames, f.master, f.out = chunks, n, master, out
-	defer f.out = {}
-	if e.pool == nil || len(e.workers) == 1 {
-		w := &e.workers[0]
-		context.temp_allocator = virtual.arena_allocator(&w.temp)
-		for c in 0 ..< chunks {
-			flow_chunk(e, w, c)
-			for k in e.order {
-				node_chunk(e, w, int(k))
-				temp_reset(w)
+	loops := min(lanes, len(e.nodes))
+	if lane == 0 {
+		edits_apply(e)
+		chunks := (n + CHUNK - 1) / CHUNK
+		f.chunks, f.frames, f.master, f.out = chunks, n, master, out
+		if loops == 1 {
+			w := e.workers[0]
+			context.temp_allocator = virtual.arena_allocator(&w.temp)
+			for c in 0 ..< chunks {
+				flow_chunk(e, w, c)
+				for k in e.order {
+					node_chunk(e, w, int(k))
+					temp_reset(w)
+				}
+				take(e, c)
+				buffers_give(e, c % RING)
 			}
-			take(e, c)
-			buffers_give(e, c % RING)
+		} else {
+			workers_fit(e, loops)
+			f.taken, f.taking, f.head, f.tail = 0, 0, 0, 0
+			for c in 0 ..< RING {
+				f.left[c] = c < chunks ? i32(len(e.nodes)) : 0
+			}
+			slice.zero(f.made)
+			slice.zero(f.queued)
+			for k in e.order {
+				flow_try(e, int(k))
+			}
 		}
-		e.cursor += i64(n)
-		return
 	}
-	f.taken, f.taking, f.head, f.tail = 0, 0, 0, 0
-	for c in 0 ..< RING {
-		f.left[c] = c < chunks ? i32(len(e.nodes)) : 0
+	if loops > 1 {
+		work.lane_sync() // the walk is set up
+		if lane < loops {
+			flow_loop(e, e.workers[lane])
+		}
+		work.lane_sync() // its every chunk handed on
 	}
-	slice.zero(f.made)
-	slice.zero(f.queued)
-	for k in e.order {
-		flow_try(e, int(k))
+	if lane == 0 {
+		f.out = {}
+		e.cursor += i64(f.frames)
 	}
-	work.lanes(e.pool, len(e.workers), flow_lane, e)
-	// A stop on the caller's thread starts no more lanes, but a walk doesn't
-	// end halfway: what no lane made, the caller makes (with every lane
-	// returned, worker 0 is free; a whole walk returns here at once).
-	flow_loop(e, &e.workers[0])
-	e.cursor += i64(n)
+	work.lane_sync() // the cursor where lane 0 left it, for every lane
 }
 
 // Chunk c of the walk to its out: the master's, and each stem's at its
@@ -2196,29 +2230,33 @@ reset_fx :: proc(e: ^Engine, k: int, f: Fx_Run, at: i64) {
 // Streams the next len(l) samples of the mix into l and r (and into stems,
 // when given: one [2][]f32 per stem (stem_count: the parts, then the
 // returns, then the buses), as long as l, what goes into the master),
-// returning to the caller's thread with them filled: for a preview playing,
-// or a frame. The nodes run on the pool engine_init was lent (nil: on the
-// caller's thread alone), so a pool lent to an engine runs nothing else
-// while it plays.
+// returning to the caller with them filled: for a preview playing, or a
+// frame. Lane code: the nodes run on the caller's lanes (one, on a thread
+// that is no lane), into lane 0's l, r and stems.
 engine_process :: proc(e: ^Engine, l, r: []f32, stems: [][2][]f32 = nil) {
 	walk(e, len(l), true, {l = l, r = r, stems = stems})
 }
 
 // The next `frames` samples handed to `sink` a chunk at a time, in order (its
 // `at` counted from where they start), with each stem when `stems`: an
-// export's. The sink is called on whichever thread makes the chunk, one call
-// at a time.
+// export's. The sink is called on whichever lane makes the chunk, one call
+// at a time. Lane code: lane 0's `frames`, `sink` and `stems`.
 engine_stream :: proc(e: ^Engine, frames: int, sink: Sink, stems: bool) {
+	lane, _ := work.lane_here()
 	heap := runtime.heap_allocator()
-	parts := stems ? stem_count(e.song) : 0
-	slab := make([]f32, 2 * CHUNK * parts, heap)
-	defer delete(slab, heap)
-	scratch := make([][2][]f32, parts, heap)
-	defer delete(scratch, heap)
-	for p in 0 ..< parts {
-		scratch[p] = {slab[2 * CHUNK * p:][:CHUNK], slab[2 * CHUNK * p + CHUNK:][:CHUNK]}
+	slab: []f32
+	scratch: [][2][]f32
+	if lane == 0 {
+		parts := stems ? stem_count(e.song) : 0
+		slab = make([]f32, 2 * CHUNK * parts, heap)
+		scratch = make([][2][]f32, parts, heap)
+		for p in 0 ..< parts {
+			scratch[p] = {slab[2 * CHUNK * p:][:CHUNK], slab[2 * CHUNK * p + CHUNK:][:CHUNK]}
+		}
 	}
 	walk(e, frames, true, {sink = sink, scratch = scratch})
+	delete(slab, heap)
+	delete(scratch, heap)
 }
 
 // Stem `p`'s name, for a file: a part's own ("drums"), a return's or a
@@ -3041,8 +3079,7 @@ make_room :: proc(s: ^song.Song, room: base.Gain, placement: i32, at: i64, l, r:
 }
 
 // A worker's temp allocator: the voices and effects may use
-// context.temp_allocator, and a pool thread would otherwise share its
-// creator's.
+// context.temp_allocator, and a lane would otherwise share its thread's.
 virtual_scratch :: virtual.Arena
 
 scratch_begin :: proc(a: ^virtual.Arena) -> runtime.Allocator {

@@ -35,7 +35,7 @@ laned_text :: proc(machine: bool, gain_db: string, lane: bool) -> string {
 // A lane on an instrument doesn't keep its track to one group: each group
 // after the first plays its own copy of the instrument (a machine's pads'
 // programs too) and the lane sets every copy, so the voices held at -30 dB
-// by a lane play as those compiled at -30 dB, on any pool; and an edit while
+// by a lane play as those compiled at -30 dB, on any lanes; and an edit while
 // they play (their ring cut to 0.5 s) reaches every copy.
 @(test)
 test_groups_laned :: proc(t: ^testing.T) {
@@ -92,11 +92,9 @@ test_groups_laned :: proc(t: ^testing.T) {
 		got := output_from_song(laned, {})
 		testing.expect_value(t, got.frames, want.frames)
 		testing.expectf(t, worst(got.slab, want.slab) < 1e-6, "machine %v: held by its lane it differs from compiled by %e", machine, worst(got.slab, want.slab))
-		for threads in ([]int{1, 3, 8}) {
-			tp := test_pool(threads)
-			defer test_pool_free(tp)
-			many := output_from_song(laned, {pool = tp})
-			testing.expectf(t, slice.equal(got.slab, many.slab), "machine %v: on %d threads the song differs", machine, threads)
+		for lanes in ([]int{2, 4, 9}) {
+			many := output_on_lanes(laned, {}, lanes)
+			testing.expectf(t, slice.equal(got.slab, many.slab), "machine %v: on %d lanes the song differs", machine, lanes)
 		}
 		if machine {
 			continue // a pad's node isn't a value a command names
@@ -113,7 +111,7 @@ test_groups_laned :: proc(t: ^testing.T) {
 // render side by side, and a pad's choke still cuts every voice it chokes,
 // whichever group plays it (each voice knows from the note table where it
 // is cut): after the stop the kit is silent within the choke's 5 ms. The
-// same samples on any pool, in 800-sample blocks, and from an exact seek
+// same samples on any lanes, in 800-sample blocks, and from an exact seek
 // between the long notes and the stop.
 @(test)
 test_groups_choke :: proc(t: ^testing.T) {
@@ -144,11 +142,9 @@ test_groups_choke :: proc(t: ^testing.T) {
 	}
 	before, after := level(whole, STOP - 0.05, STOP - 0.001), level(whole, STOP + 0.006, 1.99) // bar 2 starts at 2 s
 	testing.expectf(t, before > 0.05 && after < 1e-4, "the long voices before the stop %f, after it %f (every group's cut)", before, after)
-	for threads in ([]int{1, 3, 8}) {
-		tp := test_pool(threads)
-		defer test_pool_free(tp)
-		many := output_from_song(s, {pool = tp})
-		testing.expectf(t, slice.equal(whole.slab, many.slab), "on %d threads the song differs", threads)
+	for lanes in ([]int{2, 4, 9}) {
+		many := output_on_lanes(s, {}, lanes)
+		testing.expectf(t, slice.equal(whole.slab, many.slab), "on %d lanes the song differs", lanes)
 	}
 	e: Engine
 	testing.expect(t, engine_init(&e, s))

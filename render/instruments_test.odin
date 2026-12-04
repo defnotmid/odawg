@@ -109,9 +109,7 @@ test_seek_is_straight :: proc(t: ^testing.T) {
 	straight := output_from_song(s, {stems = true})
 	defer output_destroy(&straight)
 	FROM :: 5.37
-	tp7 := test_pool(3)
-	defer test_pool_free(tp7)
-	cut := output_from_song(s, {from = FROM, to = base.seconds_from_samples(i64(straight.frames)), pool = tp7, stems = true})
+	cut := output_on_lanes(s, {from = FROM, to = base.seconds_from_samples(i64(straight.frames)), stems = true}, 4)
 	defer output_destroy(&cut)
 	offset := int(math.round(FROM * RATE))
 	testing.expect_value(t, cut.frames, straight.frames - offset)
@@ -242,9 +240,7 @@ test_clip :: proc(t: ^testing.T) {
 	song.song_bank_view(&m, &bank)
 	testing.expect_value(t, m.labels[m.tracks[0].instrument], "Player")
 	straight := output_from_song(&m, {})
-	tp8 := test_pool(3)
-	defer test_pool_free(tp8)
-	cut := output_from_song(&m, {from = 37, to = base.seconds_from_samples(i64(straight.frames)), pool = tp8})
+	cut := output_on_lanes(&m, {from = 37, to = base.seconds_from_samples(i64(straight.frames))}, 4)
 	worst := seek_differs(straight, cut, 37)
 	testing.expectf(t, worst == 0, "from a seek the clip differs by %g", worst)
 	// silent before its start; then the source from its offset, faded in
@@ -371,23 +367,21 @@ test_song_placed_sounds_alone :: proc(t: ^testing.T) {
 		}
 		testing.expectf(t, limited < 1e-5, "under a limiting master, placed it differs from its clip by %g from sample %d", limited, at)
 	}
-	// streamed to a sink, a chunk at a time, on a pool or none: the same
-	for threads in ([]int{0, 3}) {
+	// streamed to a sink, a chunk at a time, on lanes or alone: the same
+	for lanes in ([]int{1, 4}) {
 		m: song.Song
 		song.mix_init(&m)
 		song.append_song(&m, s, start - offset, "s", base.db_to_gain(-3), {start, stop, 0.2, 0.3, .Linear})
 		song.mix_end(&m)
 		got := make([]f32, 2 * placed.frames)
-		tp := test_pool(threads)
-		defer test_pool_free(tp)
-		export_song(&m, {to = length, pool = threads > 0 ? tp : nil}, {&got, proc(data: rawptr, at: i64, l, r: []f32, stems: [][2][]f32) {
+		export_song_on_lanes(&m, {to = length}, {&got, proc(data: rawptr, at: i64, l, r: []f32, stems: [][2][]f32) {
 			got := (^[]f32)(data)^
 			for i in 0 ..< len(l) {
 				if k := 2 * (int(at) + i); k + 1 < len(got) {
 					got[k], got[k + 1] = l[i], r[i]
 				}
 			}
-		}})
+		}}, lanes)
 		streamed: f32
 		at := -1
 		for v, i in placed.left {
@@ -399,7 +393,7 @@ test_song_placed_sounds_alone :: proc(t: ^testing.T) {
 				}
 			}
 		}
-		testing.expectf(t, streamed < 1e-6, "streamed to a sink (%d threads) it differs by %g from sample %d", threads, streamed, at)
+		testing.expectf(t, streamed < 1e-6, "streamed to a sink (%d lanes) it differs by %g from sample %d", lanes, streamed, at)
 	}
 }
 
@@ -464,9 +458,7 @@ test_clip_rate :: proc(t: ^testing.T) {
 		song.mix_end(&m)
 		song.song_bank_view(&m, &bank)
 		straight := output_from_song(&m, {})
-		tp9 := test_pool(3)
-		defer test_pool_free(tp9)
-		cut := output_from_song(&m, {from = 3.7, to = base.seconds_from_samples(i64(straight.frames)), pool = tp9})
+		cut := output_on_lanes(&m, {from = 3.7, to = base.seconds_from_samples(i64(straight.frames))}, 4)
 		worst := seek_differs(straight, cut, 3.7)
 		testing.expectf(t, worst == 0, "rate %v: from a seek the clip differs by %g", rate, worst)
 		// past the declick fades, the source at offset + k * rate (a 2x clip
@@ -622,9 +614,7 @@ test_layers :: proc(t: ^testing.T) {
 	testing.expectf(t, rms(cut, 0.9, 1.5) < rms(cut, 0.1, 0.4) * 0.01, "off_by: %v %v", rms(cut, 0.9, 1.5), rms(cut, 0.1, 0.4))
 	// the same from an exact seek mid-phrase
 	FROM :: 0.37
-	tp10 := test_pool(3)
-	defer test_pool_free(tp10)
-	seg := output_from_song(s, {from = FROM, to = base.seconds_from_samples(i64(out.frames)), pool = tp10, stems = true})
+	seg := output_on_lanes(s, {from = FROM, to = base.seconds_from_samples(i64(out.frames)), stems = true}, 4)
 	defer output_destroy(&seg)
 	worst := seek_differs(out, seg, FROM)
 	testing.expectf(t, worst == 0, "from a seek it differs by %g", worst)
@@ -711,9 +701,7 @@ test_nested_layers :: proc(t: ^testing.T) {
 	testing.expectf(t, rms(grp, 0.9, 1.5) > rms(grp, 0.1, 0.4) * 0.5, "an inner group cut the row's voice: %v %v", rms(grp, 0.9, 1.5), rms(grp, 0.1, 0.4))
 	// the same from an exact seek
 	FROM :: 0.37
-	tp := test_pool(3)
-	defer test_pool_free(tp)
-	seg := output_from_song(s, {from = FROM, to = base.seconds_from_samples(i64(out.frames)), pool = tp, stems = true})
+	seg := output_on_lanes(s, {from = FROM, to = base.seconds_from_samples(i64(out.frames)), stems = true}, 4)
 	defer output_destroy(&seg)
 	worst := seek_differs(out, seg, FROM)
 	testing.expectf(t, worst == 0, "from a seek it differs by %g", worst)

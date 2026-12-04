@@ -83,9 +83,7 @@ test_routes :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, keyed)
-	tp5 := test_pool(2)
-	defer test_pool_free(tp5)
-	out := output_from_song(s, {stems = true, pool = tp5})
+	out := output_on_lanes(s, {stems = true}, 3)
 	defer output_destroy(&out)
 	testing.expect_value(t, len(out.stems), stem_count(s))
 	testing.expect_value(t, stem_count(s), len(s.parts) + len(s.returns) + 1)
@@ -110,9 +108,7 @@ test_routes :: proc(t: ^testing.T) {
 			lead: { instrument: "pluck", play: [ { range: "a", notes: "C5 E5 G5 -" } ] },
 			pad: { instrument: "pad", effects: [ { name: "Compressor", threshold: -40, ratio: 20, attack: 0.001, release: 0.1 } ],
 				play: [ { range: "a", chords: true } ] } } }`, &arena)
-	tp6 := test_pool(2)
-	defer test_pool_free(tp6)
-	other := output_from_song(unkeyed, {stems = true, pool = tp6})
+	other := output_on_lanes(unkeyed, {stems = true}, 3)
 	defer output_destroy(&other)
 	beat := RATE / 2 // 120 bpm
 	energy :: proc(x: []f32) -> f32 {

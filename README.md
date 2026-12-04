@@ -34,9 +34,9 @@ by role and write songs that aren't the default one, with reference songs
 across genres (funk, a jazz waltz, a 6/8 ballad, boom bap, a Dorian groove,
 drum & bass).
 
-It builds against oicut (its audio decoding and WAV header) and oplat (work/, the task pool a host lends it) checked out beside it:
-`git clone -b v0.1.20 https://github.com/defnotmid/oicut ../oicut` and
-`git clone -b v0.1.18 https://github.com/defnotmid/oplat ../oplat` (the tags CI builds against), with Odin dev-2026-12.
+It builds against oicut (its audio decoding and WAV header) and oplat (work/: the lanes its renders and loads run on, the caller's) checked out beside it:
+`git clone -b v0.1.22 https://github.com/defnotmid/oicut ../oicut` and
+`git clone -b v0.1.24 https://github.com/defnotmid/oplat ../oplat` (the tags CI builds against), with Odin dev-2026-12.
 
 ```sh
 make build                                     # build/odawg
@@ -84,9 +84,9 @@ The rules that keep it this way:
   name their children by `Span` (first, count), never by pointer. Every note
   of a song is one `#soa` table sorted by track, with a time-order index.
 - **`/` names**: `envelope/attack`, `drums/kick`, `sections/drop/bpm`.
-- **Workers pool on data**: the owner sizes one slab, workers fill disjoint
-  slots, the owner sums them in table order; each worker has its own scratch
-  arena.
+- **Lanes fill one slab**: the owner sizes one slab, the caller's lanes fill
+  disjoint slots, the owner sums them in table order; each lane has its own
+  scratch arena.
 - **Realtime and exact**: voices and effects keep their state in tables and
   process any block causally, so a preview's 800-sample frames, a scrub and
   an export are the same samples; a seek chases sounding notes and (exact)

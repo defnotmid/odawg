@@ -85,7 +85,7 @@ test_automation_moves :: proc(t: ^testing.T) {
 }
 
 // What a lane moves is a function of song time alone: streamed in 800-sample
-// blocks, on a pool of any size, or from an exact seek between two cells,
+// blocks, on any number of lanes, or from an exact seek between two cells,
 // the song is the same samples.
 @(test)
 test_automation_exact :: proc(t: ^testing.T) {
@@ -94,12 +94,10 @@ test_automation_exact :: proc(t: ^testing.T) {
 	s := compose_text(t, AUTOMATED, &arena)
 	whole := output_from_song(s, {stems = true})
 	defer output_destroy(&whole)
-	for threads in ([]int{1, 3, 8}) {
-		tp := test_pool(threads)
-		defer test_pool_free(tp)
-		many := output_from_song(s, {pool = tp, stems = true})
+	for lanes in ([]int{2, 4, 9}) {
+		many := output_on_lanes(s, {stems = true}, lanes)
 		defer output_destroy(&many)
-		testing.expectf(t, slice.equal(whole.slab, many.slab), "on %d threads the song differs", threads)
+		testing.expectf(t, slice.equal(whole.slab, many.slab), "on %d lanes the song differs", lanes)
 	}
 	e: Engine
 	testing.expect(t, engine_init(&e, s))

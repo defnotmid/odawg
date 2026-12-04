@@ -18,11 +18,15 @@ oksl, oicut and ottis, built the same way:
   its behaviour a rule table; flat tables with spans; `/` names. README.md lists the rules.
 - **Realtime first.** The engine streams any block from anywhere, deterministically and
   independent of block size and of how many threads render it: a chunk at a time, each
-  node once what feeds it has, running ahead of the slowest. **odawg owns no threads**:
-  the caller lends its one pool, oplat's `work.Pool` (`engine_init(&e, &song,
-  pool)`, `Options.pool`, `Bank_Host.pool` for decodes, `tables_build(s, tables, pool)`;
-  nil runs everything on the caller's thread); a walk of the stream is one `lanes` call on
-  the pool, a loop a lane. An export is that one stream, each chunk handed on as it is made. A track sounding
+  node once what feeds it has, running ahead of the slowest. **odawg starts no threads**:
+  the calls that render or load are lane code on the caller's lanes (oplat's `work`, such
+  as a `work.run_lanes` call): every lane makes the call with the same arguments, lane 0's
+  are the ones read and only its results count (`engine_seek`, `engine_process`,
+  `engine_stream`, `export_song`, `export_into`, `output_from_song`, `master_export`,
+  `tables_build`, `tables_fill`, `assets.song_load`, `bank_load`, `bank_load_at`); on a
+  thread that is no lane they run alone. Every other call, `engine_init` too, is one
+  thread's. A walk of the stream is a loop a lane; a load decodes a file a lane, each
+  alone (`work.lane_alone`). An export is that one stream, each chunk handed on as it is made. A track sounding
   many voices at once (a dense kit, a held chord's tails) plays in voice groups, nodes of
   the routing side by side (`song.groups`, `GROUP_VOICES` voices each at most; a note's
   group is its place among its track's notes, round), so one heavy track doesn't hold a
@@ -755,8 +759,8 @@ song.seconds_from_position(&g, "drop@1m")         // the time grammar; beat_from
 song.pulse_from_seconds(&g, t, {part = "drums", note = "kick"}, 8)
 song.notes_from_filter(&g, {part = "drums", note = "clap", range = "drop"}, &out)
 e: render.Engine                                  // realtime: any block, from anywhere
-render.engine_init(&e, &g, pool = nil); render.engine_seek(&e, at, exact = false); render.engine_process(&e, l, r)
-render.export_song(&g, {from, to, stems}, sink)   // the stream on every core, to a sink in order
+render.engine_init(&e, &g); render.engine_seek(&e, at, exact = false); render.engine_process(&e, l, r)
+render.export_song(&g, {from, to, stems}, sink)   // the stream on the caller's lanes, to a sink in order
 render.master_export(&g, opts, .Streaming, sink)  // measured, gained, limited, written
 song.mix_init(&mix); song.append_song(&mix, &g, at, "score", gain = base.db_to_gain(-6), window = w, duck = d)
 set := device.bank_borrow(&bank, "vo.wav", frames)  // a device.Set_Id: it names the set in any bank viewing this one
@@ -767,7 +771,7 @@ song.song_bank_view(&mix, &bank)                  // a mix is a song: its own vi
                                                   // clip's gain and its duck's floor are Maybe (nil: 1, -12 dB);
                                                   // a duck's floor is the gain it dips to (0: silence)
 song.duck_under_voice(floor, attack, hold, release, merge)   // a duck with the mix's defaults for what is unset
-render.engine_init(&e, &mix, pool, {on = true, gain = g, limit = true, ceiling_db = -2, release = 0.08})
+render.engine_init(&e, &mix, {on = true, gain = g, limit = true, ceiling_db = -2, release = 0.08})
                                                   // a host's master on its mix (Mastering; export's Options too)
 render.duck_gain_at(&mix, track, at)              // the gain the voice ducks put on a track there (its placement's too)
 fi, fo := dsp.span_edges(fade_in, fade_out, first, length, rate, frames)   // a clip's or a window's fades, as the

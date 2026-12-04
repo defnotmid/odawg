@@ -5,6 +5,7 @@ import "core:mem"
 import "core:os"
 import "core:slice"
 import wav "deps:oicut/audio/wav"
+import work "deps:oplat/work"
 import analyze "../analyze"
 import base "../base"
 import device "../device"
@@ -199,16 +200,20 @@ master_from_name :: proc(name: string) -> (Master, bool) {
 // limiter takes a little loudness) until within 0.3 LU, at most three; the
 // last goes to the sink. Rendering again is cheap; holding the song is not.
 // The target's master is the export's (Options.mastering): the song is left
-// as it is.
+// as it is. Lane code, as export_song: the loudness is lane 0's (the other
+// lanes' holds its integrated, which decides the passes, alone).
 master_export :: proc(s: ^song.Song, opts: Options, m: Master, sink: Sink) -> analyze.Loudness {
 	measure :: proc(s: ^song.Song, opts: Options, also: Sink) -> analyze.Loudness {
 		Measured :: struct {
 			meter: analyze.Meter,
 			also:  Sink,
 		}
+		lane, _ := work.lane_here()
 		x: Measured
 		x.also = also
-		analyze.meter_init(&x.meter, RATE, context.temp_allocator)
+		if lane == 0 {
+			analyze.meter_init(&x.meter, RATE, context.temp_allocator)
+		}
 		export_song(s, opts, {&x, proc(data: rawptr, at: i64, l, r: []f32, stems: [][2][]f32) {
 			x := (^Measured)(data)
 			analyze.meter_push(&x.meter, l, r)
@@ -216,7 +221,12 @@ master_export :: proc(s: ^song.Song, opts: Options, m: Master, sink: Sink) -> an
 				x.also.take(x.also.data, at, l, r, stems)
 			}
 		}})
-		return analyze.loudness_from_meter(&x.meter, context.temp_allocator)
+		loud: analyze.Loudness
+		if lane == 0 {
+			loud = analyze.loudness_from_meter(&x.meter, context.temp_allocator)
+		}
+		work.lane_broadcast(&loud.integrated)
+		return loud
 	}
 	if m == .None {
 		return measure(s, opts, sink)

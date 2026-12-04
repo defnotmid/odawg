@@ -4,8 +4,14 @@
 // seek there), handed a stretch at a time to a sink (a WAV being written,
 // memory, a host's encoder). What an export holds is one stretch, never the
 // song, and the samples never depend on how many threads there were.
+//
+// The calls that render (the engine's walks, the exports, the tables) are
+// lane code, on the caller's lanes (oplat's work): every lane makes the
+// call, lane 0's arguments are the ones read and only its results count;
+// on a thread that is no lane, it runs alone. odawg starts no threads.
 package odawg_render
 
+import "base:runtime"
 import "core:math"
 import work "deps:oplat/work"
 import base "../base"
@@ -17,7 +23,6 @@ RATE :: base.RATE
 Options :: struct {
 	from:    base.Seconds, // song seconds
 	to:      base.Seconds, // song seconds; <= from: the song's end and its tail
-	pool:    ^work.Pool, // the caller's threads (nil: the caller's alone)
 	stems:   bool, // hand each stem (stem_count: the parts, the returns, the buses; what the master sums) to the sink too
 	mastering: Mastering, // a target's master in place of the song's (master_export)
 }
@@ -129,24 +134,42 @@ note_from_row :: proc(s: ^song.Song, i: int) -> device.Note {
 
 // Streams [from, to) of the song to `sink` in order: one engine, the song as
 // one stream, each chunk handed on as it is made, its nodes on the caller's
-// pool. Returns what the master measured.
+// lanes. Lane code: lane 0 makes the engine. Returns what the master
+// measured (on lane 0).
 export_song :: proc(s: ^song.Song, opts: Options, sink: Sink) -> Master_Stats {
-	first := base.samples_from_seconds(max(opts.from, 0))
-	to := opts.to > opts.from ? opts.to : s.duration + tail_from_song(s)
-	frames := max(0, int(base.samples_from_seconds(to)) - int(first))
-	if frames == 0 || len(s.tracks) == 0 {
+	lane, _ := work.lane_here()
+	e: Engine
+	stream := Stream{}
+	if lane == 0 {
+		first := base.samples_from_seconds(max(opts.from, 0))
+		to := opts.to > opts.from ? opts.to : s.duration + tail_from_song(s)
+		frames := max(0, int(base.samples_from_seconds(to)) - int(first))
+		if frames > 0 && len(s.tracks) > 0 && engine_init(&e, s, opts.mastering) {
+			stream = {&e, first, frames}
+		}
+	}
+	work.lane_broadcast(&stream)
+	if stream.engine == nil {
 		return {}
 	}
-	e: Engine
-	if !engine_init(&e, s, opts.pool, opts.mastering) {
+	if stream.first > 0 {
+		engine_seek(stream.engine, stream.first, true)
+	}
+	engine_stream(stream.engine, stream.frames, sink, opts.stems)
+	if lane != 0 {
 		return {}
 	}
 	defer engine_destroy(&e)
-	if first > 0 {
-		engine_seek(&e, first, true)
-	}
-	engine_stream(&e, frames, sink, opts.stems)
 	return e.master.stats
+}
+
+// An export's engine, lane 0's, and the stretch it renders: what every lane
+// is handed (engine nil: nothing to render).
+@(private = "file")
+Stream :: struct {
+	engine: ^Engine,
+	first:  i64,
+	frames: int,
 }
 
 // ---- into memory -----------------------------------------------------------------------
@@ -163,7 +186,33 @@ Output :: struct {
 	stats:       Master_Stats,
 }
 
+// Lane code: lane 0 holds the output (the other lanes' is empty) and makes
+// the engine.
 output_from_song :: proc(s: ^song.Song, opts: Options, allocator := context.allocator) -> (out: Output) {
+	lane, _ := work.lane_here()
+	e: Engine
+	stream := Stream{}
+	if lane == 0 {
+		stream = output_plan(&out, &e, s, opts, allocator)
+	}
+	work.lane_broadcast(&stream)
+	if stream.engine == nil {
+		return
+	}
+	if stream.first > 0 {
+		engine_seek(stream.engine, stream.first, true)
+	}
+	engine_process(stream.engine, out.left, out.right, out.stems)
+	if lane == 0 {
+		out.stats = e.master.stats
+		engine_destroy(&e)
+	}
+	return
+}
+
+// output_from_song's on lane 0: its output sized and its engine made.
+@(private = "file")
+output_plan :: proc(out: ^Output, e: ^Engine, s: ^song.Song, opts: Options, allocator: runtime.Allocator) -> Stream {
 	first := base.samples_from_seconds(max(opts.from, 0))
 	to := opts.to > opts.from ? opts.to : s.duration + tail_from_song(s)
 	out.from = base.seconds_from_samples(first)
@@ -178,27 +227,18 @@ output_from_song :: proc(s: ^song.Song, opts: Options, allocator := context.allo
 	}
 	// the one receive buffer, sized from the song before a sample is made:
 	// the master and the stems write into it as they make each chunk
-	if out.frames == 0 || len(s.tracks) == 0 {
-		return
+	if out.frames == 0 || len(s.tracks) == 0 || !engine_init(e, s, opts.mastering) {
+		return {}
 	}
-	e: Engine
-	if !engine_init(&e, s, opts.pool, opts.mastering) {
-		return
-	}
-	defer engine_destroy(&e)
-	if first > 0 {
-		engine_seek(&e, first, true)
-	}
-	engine_process(&e, out.left, out.right, out.stems)
-	out.stats = e.master.stats
-	return
+	return {e, first, out.frames}
 }
 
 // Exports [opts.from, opts.to) into buffers the caller holds: the mix into
 // `mix`, the stems into `parts` (stem_count's order, part p first at p;
 // shorter: the rest left out; none: no stems),
 // each from the range's first sample and as long as it is (the song is cut
-// there). Every core renders; each stretch is copied in once, in order.
+// there). Every lane renders; each stretch is copied in once, in order.
+// Lane code, as export_song.
 export_into :: proc(s: ^song.Song, opts: Options, mix: [2][]f32, parts: [][2][]f32 = nil) -> Master_Stats {
 	Into :: struct {
 		mix:   [2][]f32,

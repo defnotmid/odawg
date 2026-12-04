@@ -1,9 +1,11 @@
 package odawg_render
 
+import "base:runtime"
 import "core:math"
 import "core:mem/virtual"
 import "core:slice"
 import "core:testing"
+import analyze "../analyze"
 import base "../base"
 import spec "../spec"
 import song "../song"
@@ -36,9 +38,7 @@ test_render :: proc(t: ^testing.T) {
 	s := compose(t, &arena)
 	one := output_from_song(s, {stems = true})
 	defer output_destroy(&one)
-	tp2 := test_pool(8)
-	defer test_pool_free(tp2)
-	many := output_from_song(s, {pool = tp2})
+	many := output_on_lanes(s, {}, 9)
 	defer output_destroy(&many)
 	testing.expect_value(t, one.frames, many.frames)
 	same := true
@@ -85,7 +85,7 @@ test_blocks :: proc(t: ^testing.T) {
 	testing.expectf(t, worst == 0, "800-sample blocks differ by %e", worst)
 }
 
-// On a pool of any size, or none, the export is the same stream, to the
+// On any number of lanes, or one, the export is the same stream, to the
 // sample, stems and all: which thread renders a node, and when, changes
 // nothing.
 @(test)
@@ -95,26 +95,89 @@ test_threads :: proc(t: ^testing.T) {
 	s := compose(t, &arena)
 	one := output_from_song(s, {stems = true})
 	defer output_destroy(&one)
-	for threads in ([]int{1, 2, 5, 16}) {
-		tp := test_pool(threads)
-		defer test_pool_free(tp)
-		many := output_from_song(s, {pool = tp, stems = true})
+	for lanes in ([]int{2, 3, 6, 17}) {
+		many := output_on_lanes(s, {stems = true}, lanes)
 		defer output_destroy(&many)
-		testing.expectf(t, slice.equal(one.slab, many.slab), "on a pool of %d threads the export differs", threads)
+		testing.expectf(t, slice.equal(one.slab, many.slab), "on %d lanes the export differs", lanes)
 	}
 }
 
-// A pool of `threads` workers for a test (oplat's work.Pool); a
-// test's own, since a pool is never run reentrantly.
-test_pool :: proc(threads: int) -> ^work.Pool {
-	p := new(work.Pool)
-	work.pool_init(p, threads)
-	return p
+// The lane-code calls a test makes, on `lanes` lanes (work.run_lanes, this
+// thread lane 0): lane 0's results.
+output_on_lanes :: proc(s: ^song.Song, opts: Options, lanes: int, allocator := context.allocator) -> Output {
+	Call :: struct {
+		s:         ^song.Song,
+		opts:      Options,
+		allocator: runtime.Allocator,
+		out:       Output,
+	}
+	call := Call{s, opts, allocator, {}}
+	work.run_lanes(lanes, proc(data: rawptr) {
+		c := (^Call)(data)
+		out := output_from_song(c.s, c.opts, c.allocator)
+		if lane, _ := work.lane_here(); lane == 0 {
+			c.out = out
+		}
+	}, &call)
+	return call.out
 }
 
-test_pool_free :: proc(p: ^work.Pool) {
-	work.pool_destroy(p)
-	free(p)
+export_song_on_lanes :: proc(s: ^song.Song, opts: Options, sink: Sink, lanes: int) {
+	Call :: struct {
+		s:    ^song.Song,
+		opts: Options,
+		sink: Sink,
+	}
+	call := Call{s, opts, sink}
+	work.run_lanes(lanes, proc(data: rawptr) {
+		c := (^Call)(data)
+		export_song(c.s, c.opts, c.sink)
+	}, &call)
+}
+
+export_into_on_lanes :: proc(s: ^song.Song, opts: Options, mix: [2][]f32, parts: [][2][]f32, lanes: int) {
+	Call :: struct {
+		s:     ^song.Song,
+		opts:  Options,
+		mix:   [2][]f32,
+		parts: [][2][]f32,
+	}
+	call := Call{s, opts, mix, parts}
+	work.run_lanes(lanes, proc(data: rawptr) {
+		c := (^Call)(data)
+		export_into(c.s, c.opts, c.mix, c.parts)
+	}, &call)
+}
+
+master_export_on_lanes :: proc(s: ^song.Song, opts: Options, m: Master, sink: Sink, lanes: int) -> analyze.Loudness {
+	Call :: struct {
+		s:    ^song.Song,
+		opts: Options,
+		m:    Master,
+		sink: Sink,
+		loud: analyze.Loudness,
+	}
+	call := Call{s, opts, m, sink, {}}
+	work.run_lanes(lanes, proc(data: rawptr) {
+		c := (^Call)(data)
+		loud := master_export(c.s, c.opts, c.m, c.sink)
+		if lane, _ := work.lane_here(); lane == 0 {
+			c.loud = loud
+		}
+	}, &call)
+	return call.loud
+}
+
+tables_build_on_lanes :: proc(s: ^song.Song, tables: []^Table, lanes: int) {
+	Call :: struct {
+		s:      ^song.Song,
+		tables: []^Table,
+	}
+	call := Call{s, tables}
+	work.run_lanes(lanes, proc(data: rawptr) {
+		c := (^Call)(data)
+		tables_build(c.s, c.tables)
+	}, &call)
 }
 
 // A range renders the same samples as the whole song does over that range.
@@ -145,15 +208,11 @@ test_master :: proc(t: ^testing.T) {
 	defer virtual.arena_destroy(&arena)
 	s := compose(t, &arena)
 	devices, chain, master, gain := len(s.devices), len(s.chain), s.master, s.master_gain
-	tp3 := test_pool(4)
-	defer test_pool_free(tp3)
-	l := master_export(s, {pool = tp3}, .Streaming, {})
+	l := master_export_on_lanes(s, {}, .Streaming, {}, 5)
 	testing.expectf(t, math.abs(l.integrated + 14) < 0.5, "%f LUFS", l.integrated)
 	testing.expectf(t, l.true_peak <= -0.9, "%f dBTP", l.true_peak)
 	testing.expect(t, len(s.devices) == devices && len(s.chain) == chain && s.master == master && s.master_gain == gain, "mastering changed the song")
-	tp4 := test_pool(4)
-	defer test_pool_free(tp4)
-	again := master_export(s, {pool = tp4}, .Streaming, {})
+	again := master_export_on_lanes(s, {}, .Streaming, {}, 5)
 	testing.expectf(t, again.integrated == l.integrated, "mastered again: %f LUFS, first %f", again.integrated, l.integrated)
 }
 

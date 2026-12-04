@@ -7,10 +7,10 @@ import device "../device"
 // Voice groups: a track's voices split to play side by side. Each group is
 // a node of the routing (Voices) feeding its track's node, which sums its
 // groups and runs its strip (its chain, its fader, its sends), so a dense
-// kit or a held chord's voices render on as many of the caller's workers as
+// kit or a held chord's voices render on as many of the caller's lanes as
 // it has groups. Which group a note's voices play in is a rule over the
 // note table (its place among its track's notes, round), never the threads
-// a render has: any pool plays the same samples. A track whose voices act
+// a render has: any number of lanes plays the same samples. A track whose voices act
 // on one another (a mono instrument's one voice, a layered instrument's
 // regions cutting each other) is one group. Where a lane moves a track's
 // instrument, each group after the first plays the engine's own copy of it,

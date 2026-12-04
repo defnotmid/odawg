@@ -9,6 +9,7 @@ import base "../base"
 import device "../device"
 import spec "../spec"
 import song "../song"
+import work "deps:oplat/work"
 
 @(private = "file")
 LIVE :: `{ bpm: 120, seed: 4, key: "C major", gain_db: 0,
@@ -156,17 +157,15 @@ test_live_edits :: proc(t: ^testing.T) {
 	}
 }
 
-// A host's thread editing while the engine renders on a pool: no tear, no
+// A host's thread editing while the engine renders on lanes: no tear, no
 // race (the song edited, the engine reading its own copies).
 @(test)
 test_live_threads :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	defer virtual.arena_destroy(&arena)
 	s := compose_live(t, &arena)
-	tp := test_pool(4)
-	defer test_pool_free(tp)
 	e: Engine
-	testing.expect(t, engine_init(&e, s, tp))
+	testing.expect(t, engine_init(&e, s))
 	defer engine_destroy(&e)
 	Host :: struct {
 		s:    ^song.Song,
@@ -193,17 +192,31 @@ test_live_threads :: proc(t: ^testing.T) {
 	r := make([]f32, 2048)
 	defer delete(l)
 	defer delete(r)
-	peak: f32
-	for _ in 0 ..< 200 {
-		engine_process(&e, l, r)
-		for v in l {
-			testing.expect(t, !math.is_nan(v))
-			peak = max(peak, abs(v))
-		}
+	// a preview's blocks on five lanes, lane 0's looked at
+	Play :: struct {
+		e:    ^Engine,
+		l, r: []f32,
+		peak: f32,
+		nan:  bool,
 	}
+	play := Play{&e, l, r, 0, false}
+	work.run_lanes(5, proc(data: rawptr) {
+		p := (^Play)(data)
+		lane, _ := work.lane_here()
+		for _ in 0 ..< 200 {
+			engine_process(p.e, p.l, p.r)
+			if lane == 0 {
+				for v in p.l {
+					p.nan ||= math.is_nan(v)
+					p.peak = max(p.peak, abs(v))
+				}
+			}
+		}
+	}, &play)
 	sync.atomic_store(&host.done, true)
 	thread.join(th)
 	thread.destroy(th)
-	testing.expect(t, peak > 0.001)
+	testing.expect(t, !play.nan)
+	testing.expect(t, play.peak > 0.001)
 	_ = device.Param.Frequency
 }

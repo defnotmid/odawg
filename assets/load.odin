@@ -152,17 +152,26 @@ declare_set :: proc(bank: ^device.Bank, s: ^Set_Row) -> Error {
 // Loads what a song plays: the zones of each need's set answering its keys
 // (every velocity layer and round robin of them), each file downloaded first
 // if it isn't on disk yet (on first use, only these files), then read once
-// and decoded, the files side by side on every core, as 16-bit PCM in its
-// own channels at RATE (a file at another rate resampled once). A file that
-// can't be had is a finding; the rest load. True when every needed zone is
-// loaded.
+// and decoded, the files side by side on the caller's lanes, as 16-bit PCM
+// in its own channels at RATE (a file at another rate resampled once). A
+// file that can't be had is a finding; the rest load. True when every
+// needed zone is loaded. Lane code: lane 0 fetches, reports and answers.
 bank_load :: proc(bank: ^device.Bank, needs: []device.Sample_Need, findings: ^base.Findings, progress: Progress = progress_stderr, host: ^Bank_Host = nil) -> bool {
 	if host != nil && host.fetched != "" {
 		return bank_load_at(bank, host.fetched, needs, findings, progress, host = host)
 	}
-	root, rerr := data_dir(context.temp_allocator)
-	if rerr != nil {
-		base.report(findings, "asset_unavailable", .Error, "", "no data folder for sample sets: %s", rerr.?)
+	lane, _ := work.lane_here()
+	root: string
+	found := true
+	if lane == 0 {
+		dir, rerr := data_dir(context.temp_allocator)
+		if rerr != nil {
+			base.report(findings, "asset_unavailable", .Error, "", "no data folder for sample sets: %s", rerr.?)
+		}
+		root, found = dir, rerr == nil
+	}
+	work.lane_broadcast(&found)
+	if !found {
 		return false
 	}
 	return bank_load_at(bank, root, needs, findings, progress, host = host)
@@ -174,21 +183,37 @@ bank_load :: proc(bank: ^device.Bank, needs: []device.Sample_Need, findings: ^ba
 // which it plays from then on: the one call a host makes for a song, where
 // nothing else writes `bank`. False when the song has a view already (and
 // nothing is loaded), or a needed zone didn't load (the view is made all
-// the same: what didn't load is silent).
+// the same: what didn't load is silent). Lane code, as bank_load.
 song_load :: proc(s: ^song.Song, bank: ^device.Bank, findings: ^base.Findings, progress: Progress = progress_stderr, host: ^Bank_Host = nil) -> bool {
 	if s.bank_viewed {
 		return false
 	}
-	needs := make([dynamic]device.Sample_Need, context.temp_allocator)
-	song.sample_needs(s, &needs)
-	loaded := len(needs) == 0 || bank_load(bank, needs[:], findings, progress, host)
-	song.song_bank_view(s, bank)
+	lane, _ := work.lane_here()
+	needs: [dynamic]device.Sample_Need
+	count := 0
+	if lane == 0 {
+		needs = make([dynamic]device.Sample_Need, context.temp_allocator)
+		song.sample_needs(s, &needs)
+		count = len(needs)
+	}
+	work.lane_broadcast(&count)
+	loaded := count == 0 || bank_load(bank, needs[:], findings, progress, host)
+	if lane == 0 {
+		song.song_bank_view(s, bank)
+	}
 	return loaded
 }
 
 // bank_load with the files under `root`; trust_disk: use the files there as
-// they are, unverified and never fetched (a test's own stand-ins).
+// they are, unverified and never fetched (a test's own stand-ins). Lane
+// code: lane 0 finds the files the needs reach and has them on disk, every
+// lane decodes them (decode_all), lane 0 puts them in the bank and returns
+// whether all loaded.
 bank_load_at :: proc(bank: ^device.Bank, root: string, needs: []device.Sample_Need, findings: ^base.Findings, progress: Progress = progress_stderr, trust_disk := false, host: ^Bank_Host = nil) -> bool {
+	if lane, _ := work.lane_here(); lane != 0 {
+		decode_all(nil) // lane 0's files
+		return false
+	}
 	device.bank_init(bank)
 	// the files the needs reach, once each (a finding names the set)
 	Wanted :: struct {
@@ -237,6 +262,7 @@ bank_load_at :: proc(bank: ^device.Bank, root: string, needs: []device.Sample_Ne
 		}
 	}
 	if len(wanted) == 0 {
+		decode_all(nil)
 		return true
 	}
 	ok := true
@@ -317,7 +343,7 @@ bank_load_at :: proc(bank: ^device.Bank, root: string, needs: []device.Sample_Ne
 			jobs[k].path, jobs[k].name, jobs[k].hosted = host_path(host, bf.path), bf.url != "" ? bf.url : bf.path, bf.url == "" && host != nil && host.read != nil
 		}
 	}
-	decode_all(jobs, host != nil ? host.pool : nil)
+	decode_all(jobs)
 	for &j, k in jobs {
 		w := wanted[k]
 		if w.file < 0 {
@@ -381,10 +407,10 @@ Decode_Job :: struct {
 @(private)
 SCRATCH_KEPT :: 16 * mem.Megabyte
 
-// Decodes the jobs on every core (a scratch arena each thread, reused from
-// file to file, gone when the files are).
+// Decodes lane 0's jobs on every lane (a scratch arena each lane, reused from
+// file to file, gone when the files are). Lane code.
 @(private = "file")
-decode_all :: proc(jobs: []Decode_Job, pool: ^work.Pool) {
+decode_all :: proc(jobs: []Decode_Job) {
 	run :: proc(j: ^Decode_Job) {
 		if j.file < 0 {
 			return
@@ -460,24 +486,20 @@ decode_all :: proc(jobs: []Decode_Job, pool: ^work.Pool) {
 			j.loop_to = frames_at_rate(j.loop_to, j.rate)
 		}
 	}
-	// the files by a shared cursor (their sizes differ), on the host's pool's
-	// lanes
+	// the files, lane 0's, by a shared cursor (their sizes differ)
 	Decodes :: struct {
 		jobs: []Decode_Job,
 		next: int,
-		run:  proc(j: ^Decode_Job),
 	}
-	decodes := Decodes{jobs, 0, run}
-	each :: proc(data: rawptr, lane, lanes: int) {
-		d := (^Decodes)(data)
-		// a lane that finds no file left (or a stop) makes no scratch
-		claim :: proc(d: ^Decodes) -> int {
-			return work.stopped() ? len(d.jobs) : sync.atomic_add(&d.next, 1)
-		}
-		i := claim(d)
-		if i >= len(d.jobs) {
-			return
-		}
+	lane, _ := work.lane_here()
+	decodes := Decodes{jobs, 0}
+	d := &decodes
+	work.lane_broadcast(&d)
+	// a lane that finds no file left (or a stop) makes no scratch
+	claim :: proc(d: ^Decodes) -> int {
+		return work.stopped() ? len(d.jobs) : sync.atomic_add(&d.next, 1)
+	}
+	if i := claim(d); i < len(d.jobs) {
 		scratch: virtual.Arena
 		made := virtual.arena_init_growing(&scratch, SCRATCH_KEPT)
 		defer virtual.arena_destroy(&scratch)
@@ -488,15 +510,20 @@ decode_all :: proc(jobs: []Decode_Job, pool: ^work.Pool) {
 				d.jobs[i].err = "out of memory"
 				continue
 			}
-			d.run(&d.jobs[i])
+			// one lane's file: what the host's read or a decoder runs on
+			// lanes runs on this one alone
+			work.lane_alone()
+			run(&d.jobs[i])
 			virtual.arena_free_all(&scratch)
 		}
 	}
-	work.lanes(pool, len(jobs), each, &decodes)
-	// a stop on the caller's thread leaves the files no lane claimed unread
-	for &j in jobs[min(decodes.next, len(jobs)):] {
-		if j.file >= 0 {
-			j.err = fmt.aprintf("%s wasn't read: stopped", j.name, allocator = runtime.heap_allocator())
+	work.lane_sync() // every file claimed is decoded
+	// a stop leaves the files no lane claimed unread
+	if lane == 0 {
+		for &j in jobs[min(d.next, len(jobs)):] {
+			if j.file >= 0 {
+				j.err = fmt.aprintf("%s wasn't read: stopped", j.name, allocator = runtime.heap_allocator())
+			}
 		}
 	}
 }

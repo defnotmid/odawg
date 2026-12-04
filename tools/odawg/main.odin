@@ -20,6 +20,7 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:time"
+import analyze "deps:odawg/analyze"
 import assets "deps:odawg/assets"
 import base "deps:odawg/base"
 import check "deps:odawg/check"
@@ -43,7 +44,7 @@ Args :: struct {
 	verify:     bool,
 	balance:    bool,
 	threads:    int,
-	pool:       ^work.Pool, // the app's one pool, lent to everything it runs (nil: --threads 1)
+	lanes:      int, // what a load or a render runs on (--threads; 0: one per core)
 }
 
 // The flags as rows: their spellings, what they hold (a text and a number
@@ -127,27 +128,16 @@ main :: proc() {
 		}
 		append(&a.positional, argv[i])
 	}
-	// the app's one pool, lent to every render, table fill and load (the
-	// caller's thread is one of --threads; 0: one per core)
-	threads := a.threads > 0 ? a.threads : os.get_processor_core_count()
-	pool: work.Pool
-	if threads > 1 && work.pool_init(&pool, threads - 1) {
-		a.pool = &pool
-	}
+	// the lanes every load and render runs on, this thread lane 0 (one of
+	// --threads; 0: one per core)
+	a.lanes = a.threads > 0 ? a.threads : os.get_processor_core_count()
 	for c in COMMAND_TABLE {
 		if c.name == argv[0] {
-			ok := c.run(&a)
-			if a.pool != nil {
-				work.pool_destroy(&pool)
-			}
-			if !ok {
+			if !c.run(&a) {
 				os.exit(1)
 			}
 			return
 		}
-	}
-	if a.pool != nil {
-		work.pool_destroy(&pool)
 	}
 	fmt.eprintfln("odawg: no command %q", argv[0])
 	usage()
@@ -202,12 +192,20 @@ load :: proc(a: ^Args, l: ^Loaded, pinning := false) -> bool {
 	// then its sample sets declared (names to ids: the register's, its
 	// own, SFZ files), then only the zones the notes reach loaded (the
 	// register's fetched on first use) and the song given its own view
-	host := assets.Bank_Host{root = filepath.dir(path), pinning = pinning, verify = a.verify, pool = a.pool}
+	host := assets.Bank_Host{root = filepath.dir(path), pinning = pinning, verify = a.verify}
 	read_style_files(&host, &l.spec, &l.findings)
 	assets.bank_declare_spec(&l.bank, &l.spec, &l.findings, &host)
 	ok := song.song_from_spec(&l.spec, &l.song, &l.bank)
 	if ok {
-		assets.song_load(&l.song, &l.bank, &l.findings, host = &host)
+		Song_Load :: struct {
+			l:    ^Loaded,
+			host: ^assets.Bank_Host,
+		}
+		call := Song_Load{l, &host}
+		work.run_lanes(a.lanes, proc(data: rawptr) {
+			c := (^Song_Load)(data)
+			assets.song_load(&c.l.song, &c.l.bank, &c.l.findings, host = c.host)
+		}, &call)
 	}
 	append(&l.findings, ..l.song.findings[:])
 	return ok
@@ -231,6 +229,42 @@ print_findings :: proc(fs: []base.Finding) {
 	}
 }
 
+// ---- on the command's lanes ----------------------------------------------------------
+
+// render.master_export on the command's lanes: lane 0's loudness.
+master_export_on_lanes :: proc(a: ^Args, s: ^song.Song, opts: render.Options, m: render.Master, sink: render.Sink) -> analyze.Loudness {
+	Call :: struct {
+		s:    ^song.Song,
+		opts: render.Options,
+		m:    render.Master,
+		sink: render.Sink,
+		loud: analyze.Loudness,
+	}
+	call := Call{s, opts, m, sink, {}}
+	work.run_lanes(a.lanes, proc(data: rawptr) {
+		c := (^Call)(data)
+		loud := render.master_export(c.s, c.opts, c.m, c.sink)
+		if lane, _ := work.lane_here(); lane == 0 {
+			c.loud = loud
+		}
+	}, &call)
+	return call.loud
+}
+
+// render.export_song on the command's lanes.
+export_song_on_lanes :: proc(a: ^Args, s: ^song.Song, opts: render.Options, sink: render.Sink) {
+	Call :: struct {
+		s:    ^song.Song,
+		opts: render.Options,
+		sink: render.Sink,
+	}
+	call := Call{s, opts, sink}
+	work.run_lanes(a.lanes, proc(data: rawptr) {
+		c := (^Call)(data)
+		render.export_song(c.s, c.opts, c.sink)
+	}, &call)
+}
+
 // ---- commands ----------------------------------------------------------------------
 
 run_render :: proc(a: ^Args) -> bool {
@@ -247,7 +281,7 @@ run_render :: proc(a: ^Args) -> bool {
 		return false
 	}
 	s := &l.song
-	opts := render.Options{pool = a.pool}
+	opts := render.Options{}
 	if a.range != "" {
 		b0, b1, ok := song.beats_from_range(s, a.range)
 		if !ok {
@@ -285,7 +319,7 @@ run_render :: proc(a: ^Args) -> bool {
 			render.wav_open(&w, stem, a.float)
 		}
 	}
-	loud := render.master_export(s, opts, m, {&files, proc(data: rawptr, at: i64, l, r: []f32, stems: [][2][]f32) {
+	loud := master_export_on_lanes(a, s, opts, m, {&files, proc(data: rawptr, at: i64, l, r: []f32, stems: [][2][]f32) {
 		files := (^Files)(data)
 		render.wav_push(&files.mix, l, r)
 		for st, i in stems {
@@ -583,7 +617,7 @@ run_inspect :: proc(a: ^Args) -> bool {
 		return false
 	}
 	s := &l.song
-	opts := render.Options{pool = a.pool}
+	opts := render.Options{}
 	if a.range != "" {
 		b0, b1, in_song := song.beats_from_range(s, a.range)
 		if !in_song {
@@ -598,7 +632,7 @@ run_inspect :: proc(a: ^Args) -> bool {
 	m: check.Measuring
 	check.measuring_init(&m, s, from = opts.from)
 	defer check.measuring_destroy(&m)
-	render.export_song(s, opts, {data = &m, take = proc(data: rawptr, at: i64, l, r: []f32, stems: [][2][]f32) {
+	export_song_on_lanes(a, s, opts, {data = &m, take = proc(data: rawptr, at: i64, l, r: []f32, stems: [][2][]f32) {
 			check.measuring_push((^check.Measuring)(data), l, r, stems)
 		}})
 	measures := check.measures_from(&m)
@@ -645,7 +679,7 @@ print_balance :: proc(s: ^song.Song, rows: []check.Balance_Row) {
 	}
 }
 
-// Each song rendered whole on one core (no pool), timed:
+// Each song rendered whole on one core (on this thread, no lanes), timed:
 // the realtime factor is seconds of sound per second of that core. With -o
 // the last song's mix is written as raw interleaved f32, to compare runs.
 run_bench :: proc(a: ^Args) -> bool {
