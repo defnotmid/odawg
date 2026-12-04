@@ -201,9 +201,13 @@ master_from_name :: proc(name: string) -> (Master, bool) {
 // last goes to the sink. Rendering again is cheap; holding the song is not.
 // The target's master is the export's (Options.mastering): the song is left
 // as it is. Lane code, as export_song: the loudness is lane 0's (the other
-// lanes' holds its integrated, which decides the passes, alone).
+// lanes' holds its integrated, which decides the passes, alone). A stop
+// (work.stopped) ends the pass it is in and runs no more: what the sink had
+// and the loudness mean nothing.
 master_export :: proc(s: ^song.Song, opts: Options, m: Master, sink: Sink) -> analyze.Loudness {
-	measure :: proc(s: ^song.Song, opts: Options, also: Sink) -> analyze.Loudness {
+	// a pass: its loudness, and whether a stop came (lane 0's word on both,
+	// every lane's)
+	measure :: proc(s: ^song.Song, opts: Options, also: Sink) -> (analyze.Loudness, bool) {
 		Measured :: struct {
 			meter: analyze.Meter,
 			also:  Sink,
@@ -222,29 +226,44 @@ master_export :: proc(s: ^song.Song, opts: Options, m: Master, sink: Sink) -> an
 			}
 		}})
 		loud: analyze.Loudness
+		Word :: struct {
+			integrated: f64,
+			stopped:    bool,
+		}
+		word: Word
 		if lane == 0 {
 			loud = analyze.loudness_from_meter(&x.meter, context.temp_allocator)
+			word = {loud.integrated, work.stopped()}
 		}
-		work.lane_broadcast(&loud.integrated)
-		return loud
+		work.lane_broadcast(&word)
+		loud.integrated = word.integrated
+		return loud, word.stopped
 	}
 	if m == .None {
-		return measure(s, opts, sink)
+		loud, _ := measure(s, opts, sink)
+		return loud
 	}
 	row := MASTER_TABLE[m]
 	o := opts
 	o.stems = false // measuring passes need the mix only
 	o.mastering = {on = true} // the mix as it is, no master
-	before := measure(s, o, {})
+	before, stopped := measure(s, o, {})
+	if stopped {
+		return before
+	}
 	if math.is_inf(before.integrated) || before.integrated < -150 {
 		final := opts
 		final.mastering = o.mastering
-		return measure(s, final, sink)
+		loud, _ := measure(s, final, sink)
+		return loud
 	}
 	// its gain, then the limiter at the ceiling
 	o.mastering = {on = true, gain = base.db_to_gain(base.Db(row.lufs - before.integrated)), limit = true, ceiling_db = base.Db(row.ceiling)}
 	for pass in 0 ..< 3 {
-		got := measure(s, o, {})
+		got, cut := measure(s, o, {})
+		if cut {
+			return got
+		}
 		miss := row.lufs - got.integrated
 		if math.abs(miss) < 0.3 || pass == 2 {
 			break
@@ -253,7 +272,8 @@ master_export :: proc(s: ^song.Song, opts: Options, m: Master, sink: Sink) -> an
 	}
 	final := opts
 	final.mastering = o.mastering
-	return measure(s, final, sink)
+	loud, _ := measure(s, final, sink)
+	return loud
 }
 
 // ---- WAV, written as it comes ------------------------------------------------------------

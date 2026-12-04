@@ -81,6 +81,7 @@ Engine :: struct {
 	cursor:    i64, // the song sample of the next output (a walk's first while it renders)
 	ahead:     i64, // how far the nodes run ahead of it: the master's lookahead, primed at a seek
 	join:      []i64, // per node: where a seek's walk starts it (the engine's: a walk empties its workers' temp memory)
+	stopped:   bool, // lane 0's: a stop cut a walk short (its nodes are where they got to), so the next render seeks (exact) at the cursor first
 	flow:      Flow,
 	workers:   []^Worker, // scratch, one a loop (a lane's): more only when more lanes walk it than ever have
 	graph_size: int, // a worker's graph scratch
@@ -250,6 +251,7 @@ Flow :: struct {
 	master:     bool,
 	out:        Walk_Out, // the walk's while it walks, nowhere after
 	progress:   sync.Futex, // bumped as anything moves on: idle loops wait on it
+	stop:       bool, // a loop saw the walk's stop (atomic): every loop leaves
 }
 
 // The chunk buffers (2 x CHUNK each, the left then the right), shared: a
@@ -1271,6 +1273,9 @@ flow_loop :: proc(e: ^Engine, w: ^Worker) {
 	k := -1
 	for {
 		seen := sync.atomic_load(&f.progress)
+		if flow_stopping(f) {
+			return
+		}
 		if k < 0 && flow_take(e) {
 			continue
 		}
@@ -1313,6 +1318,23 @@ flow_loop :: proc(e: ^Engine, w: ^Worker) {
 		}
 		sync.futex_wait(&f.progress, u32(seen))
 	}
+}
+
+// Whether a walk's loops are to leave it: a stop (work.stopped) that the
+// loop seeing it first tells every other loop, waking those asleep (their
+// wait returns, the progress having moved) so each reaches the sync after.
+@(private = "file")
+flow_stopping :: proc(f: ^Flow) -> bool {
+	if sync.atomic_load(&f.stop) {
+		return true
+	}
+	if !work.stopped() {
+		return false
+	}
+	sync.atomic_store(&f.stop, true)
+	sync.atomic_add(&f.progress, 1)
+	sync.futex_broadcast(&f.progress)
+	return true
 }
 
 // Hands on the next chunk if every node has made it (one loop at a time, so
@@ -1368,7 +1390,9 @@ flow_chunk :: proc(e: ^Engine, w: ^Worker, c: int) {
 // the tracks feeding it that much earlier), and the song is walked from
 // there, so what follows is what a stream from 0 would play; a scrub can
 // skip that. Lane code: lane 0 starts the nodes, every lane walks; lane 0's
-// `at` and `exact` are the ones read.
+// `at` and `exact` are the ones read. A stop (lane 0's word on it as the
+// seek starts, or a walk's cut) ends it: the engine is left at `at`, marked
+// to seek there again before it renders.
 engine_seek :: proc(e: ^Engine, at: i64, exact: bool) {
 	lane, _ := work.lane_here()
 	w := e.workers[0]
@@ -1382,21 +1406,32 @@ engine_seek :: proc(e: ^Engine, at: i64, exact: bool) {
 	// sample 0: silence). Exact: as far back as its effects' memory and that
 	// of everything after it need, never before a stream from 0 starts it.
 	join := e.join
-	span := [2]i64{at, at} // lane 0's `at` and where its walk starts, every lane's
-	if lane == 0 {
+	Plan :: struct {
+		to, from: i64, // lane 0's `at`, and where its walk starts
+		cut:      bool, // stopped before it began
+	}
+	plan := Plan{to = at, from = at, cut = lane == 0 && work.stopped()}
+	if lane == 0 && plan.cut {
+		e.stopped, e.cursor = true, at
+	} else if lane == 0 {
+		e.stopped = false
 		for nd, k in e.nodes {
 			need := nd.lead + i64(nd.latency)
 			join[k] = exact ? max(at - max(nd.pre, need), -need) : at - need
-			span[1] = min(span[1], join[k])
+			plan.from = min(plan.from, join[k])
 		}
-		e.cursor, e.ahead = span[1], 0
+		e.cursor, e.ahead = plan.from, 0
 		for &nd in e.nodes {
 			nd.started = false
 		}
 		slice.zero(e.stem_tail)
 	}
-	work.lane_broadcast(&span)
-	to, from := span[0], span[1]
+	work.lane_broadcast(&plan)
+	if plan.cut {
+		return
+	}
+	to, from := plan.to, plan.from
+	cut := false
 	// nodes start in the walk's order: a track's groups before it (its strip
 	// reads where the notes they start end)
 	if from == to {
@@ -1407,17 +1442,19 @@ engine_seek :: proc(e: ^Engine, at: i64, exact: bool) {
 		}
 	} else {
 		// the walk to `to`, each node joining at the block its start falls in
-		for e.cursor < to {
-			n := int(min(to - e.cursor, BLOCK))
+		// (every lane counting the blocks itself: lane 0 moves the cursor)
+		for c := from; c < to && !cut; {
+			n := int(min(to - c, BLOCK))
 			for k in e.order {
-				if lane == 0 && !e.nodes[k].started && e.cursor + i64(n) > join[k] {
+				if lane == 0 && !e.nodes[k].started && c + i64(n) > join[k] {
 					node_start(e, w, int(k))
 				}
 			}
-			walk(e, n, false, {})
+			cut = walk(e, n, false, {})
+			c += i64(n)
 		}
-		// what needs no pre-roll joins at `to` itself
-		if lane == 0 {
+		// what needs no pre-roll joins at `to` itself (cut: the seek again will)
+		if lane == 0 && !cut {
 			for k in e.order {
 				if !e.nodes[k].started {
 					node_start(e, w, int(k))
@@ -1430,9 +1467,9 @@ engine_seek :: proc(e: ^Engine, at: i64, exact: bool) {
 	if lane == 0 {
 		master_run_reset(&e.master, to)
 	}
-	for left := e.no_master ? 0 : i64(e.master.latency); left > 0; {
+	for left := e.no_master ? 0 : i64(e.master.latency); left > 0 && !cut; {
 		n := int(min(left, BLOCK))
-		walk(e, n, true, {})
+		cut = walk(e, n, true, {})
 		left -= i64(n)
 	}
 	// the nodes now run its lookahead ahead of the output
@@ -1478,20 +1515,26 @@ Walk_Out :: struct {
 // to `out` as the last node makes it. Lane code: lane 0 sets the walk up
 // (its `n`, `master` and `out` are the ones read), then a loop a lane, on as
 // many lanes as nodes can run at once, each with its worker; lane 0 moves
-// the cursor and every lane goes on from there.
+// the cursor and every lane goes on from there. A stop (work.stopped) ends
+// it before its next node: `out` has had the chunks before it, the cursor
+// moves on as if it hadn't stopped, and the engine is marked to seek there.
 @(private = "file")
-walk :: proc(e: ^Engine, n: int, master: bool, out: Walk_Out) {
+walk :: proc(e: ^Engine, n: int, master: bool, out: Walk_Out) -> (cut: bool) {
 	lane, lanes := work.lane_here()
 	f := &e.flow
 	loops := min(lanes, len(e.nodes))
 	if lane == 0 {
 		edits_apply(e)
 		chunks := (n + CHUNK - 1) / CHUNK
-		f.chunks, f.frames, f.master, f.out = chunks, n, master, out
+		f.chunks, f.frames, f.master, f.out, f.stop = chunks, n, master, out, false
 		if loops == 1 {
 			w := e.workers[0]
 			context.temp_allocator = virtual.arena_allocator(&w.temp)
 			for c in 0 ..< chunks {
+				if work.stopped() {
+					f.stop = true
+					break
+				}
 				flow_chunk(e, w, c)
 				for k in e.order {
 					node_chunk(e, w, int(k))
@@ -1518,13 +1561,24 @@ walk :: proc(e: ^Engine, n: int, master: bool, out: Walk_Out) {
 		if lane < loops {
 			flow_loop(e, e.workers[lane])
 		}
-		work.lane_sync() // its every chunk handed on
 	}
+	work.lane_sync() // its every chunk handed on, or a stop seen
+	// whether it stopped, every lane's: read before lane 0 moves on (the
+	// engine may be gone once it leaves)
+	cut = sync.atomic_load(&f.stop)
 	if lane == 0 {
+		if cut {
+			// the chunks made and never taken give their buffers back
+			for slot in 0 ..< RING {
+				buffers_give(e, slot)
+			}
+			e.stopped = true
+		}
 		f.out = {}
 		e.cursor += i64(f.frames)
 	}
 	work.lane_sync() // the cursor where lane 0 left it, for every lane
+	return
 }
 
 // Chunk c of the walk to its out: the master's, and each stem's at its
@@ -2228,21 +2282,37 @@ reset_fx :: proc(e: ^Engine, k: int, f: Fx_Run, at: i64) {
 	device.effect_reset(e.song.devices[f.device], state, &p, at - e.nodes[k].origin)
 }
 
+// After a stop cut a walk short, the engine seeks (exact) at its cursor
+// before it renders again. Lane code: lane 0's word for it, every lane's.
+@(private = "file")
+engine_resume :: proc(e: ^Engine) {
+	lane, _ := work.lane_here()
+	again := lane == 0 && e.stopped
+	work.lane_broadcast(&again)
+	if again {
+		engine_seek(e, e.cursor, true)
+	}
+}
+
 // Streams the next len(l) samples of the mix into l and r (and into stems,
 // when given: one [2][]f32 per stem (stem_count: the parts, then the
 // returns, then the buses), as long as l, what goes into the master),
 // returning to the caller with them filled: for a preview playing, or a
 // frame. Lane code: the nodes run on the caller's lanes (one, on a thread
-// that is no lane), into lane 0's l, r and stems.
+// that is no lane), into lane 0's l, r and stems. After a stop, it seeks
+// (exact) where it was first.
 engine_process :: proc(e: ^Engine, l, r: []f32, stems: [][2][]f32 = nil) {
+	engine_resume(e)
 	walk(e, len(l), true, {l = l, r = r, stems = stems})
 }
 
 // The next `frames` samples handed to `sink` a chunk at a time, in order (its
 // `at` counted from where they start), with each stem when `stems`: an
 // export's. The sink is called on whichever lane makes the chunk, one call
-// at a time. Lane code: lane 0's `frames`, `sink` and `stems`.
+// at a time. Lane code: lane 0's `frames`, `sink` and `stems`. After a stop,
+// it seeks (exact) where it was first.
 engine_stream :: proc(e: ^Engine, frames: int, sink: Sink, stems: bool) {
+	engine_resume(e)
 	lane, _ := work.lane_here()
 	heap := runtime.heap_allocator()
 	slab: []f32

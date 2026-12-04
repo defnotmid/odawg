@@ -135,7 +135,9 @@ note_from_row :: proc(s: ^song.Song, i: int) -> device.Note {
 // Streams [from, to) of the song to `sink` in order: one engine, the song as
 // one stream, each chunk handed on as it is made, its nodes on the caller's
 // lanes. Lane code: lane 0 makes the engine. Returns what the master
-// measured (on lane 0).
+// measured (on lane 0). A stop (work.stopped) ends it within a node's
+// chunk: the sink has had the chunks before, in order, and the stats mean
+// nothing.
 export_song :: proc(s: ^song.Song, opts: Options, sink: Sink) -> Master_Stats {
 	lane, _ := work.lane_here()
 	e: Engine
@@ -187,7 +189,7 @@ Output :: struct {
 }
 
 // Lane code: lane 0 holds the output (the other lanes' is empty) and makes
-// the engine.
+// the engine. After a stop, what no chunk reached is silence.
 output_from_song :: proc(s: ^song.Song, opts: Options, allocator := context.allocator) -> (out: Output) {
 	lane, _ := work.lane_here()
 	e: Engine

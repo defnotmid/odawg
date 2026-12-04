@@ -35,7 +35,7 @@ across genres (funk, a jazz waltz, a 6/8 ballad, boom bap, a Dorian groove,
 drum & bass).
 
 It builds against oicut (its audio decoding and WAV header) and oplat (work/: the lanes its renders and loads run on, the caller's) checked out beside it:
-`git clone -b v0.1.22 https://github.com/defnotmid/oicut ../oicut` and
+`git clone -b v0.1.23 https://github.com/defnotmid/oicut ../oicut` and
 `git clone -b v0.1.24 https://github.com/defnotmid/oplat ../oplat` (the tags CI builds against), with Odin dev-2026-12.
 
 ```sh

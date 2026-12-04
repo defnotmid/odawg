@@ -516,7 +516,8 @@ tables_fill_rows :: proc(b: ^Tables_Build) {
 }
 
 // Fills every table in `tables` from one streamed export of the song. Lane
-// code, as export_song: lane 0's build, its sink, every lane's render.
+// code, as export_song: lane 0's build, its sink, every lane's render. After
+// a stop the versions are as they were (rows the export reached are new).
 tables_build :: proc(s: ^song.Song, tables: []^Table) {
 	if len(tables) == 0 {
 		return
@@ -527,7 +528,7 @@ tables_build :: proc(s: ^song.Song, tables: []^Table) {
 		tables_begin(&b, s, tables)
 	}
 	export_song(s, {to = base.seconds_from_samples(i64(b.frames)), stems = b.stems}, tables_sink(&b))
-	if lane == 0 {
+	if lane == 0 && !work.stopped() {
 		tables_end(&b)
 	}
 }

@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:math"
 import "core:mem/virtual"
 import "core:slice"
+import "core:sync"
 import "core:testing"
 import analyze "../analyze"
 import base "../base"
@@ -128,7 +129,7 @@ output_on_lanes :: proc(s: ^song.Song, opts: Options, lanes: int, allocator := c
 	return call.out
 }
 
-export_song_on_lanes :: proc(s: ^song.Song, opts: Options, sink: Sink, lanes: int) {
+export_song_on_lanes :: proc(s: ^song.Song, opts: Options, sink: Sink, lanes: int, stop: ^bool = nil) {
 	Call :: struct {
 		s:    ^song.Song,
 		opts: Options,
@@ -138,7 +139,7 @@ export_song_on_lanes :: proc(s: ^song.Song, opts: Options, sink: Sink, lanes: in
 	work.run_lanes(lanes, proc(data: rawptr) {
 		c := (^Call)(data)
 		export_song(c.s, c.opts, c.sink)
-	}, &call)
+	}, &call, stop)
 }
 
 export_into_on_lanes :: proc(s: ^song.Song, opts: Options, mix: [2][]f32, parts: [][2][]f32, lanes: int) {
@@ -155,7 +156,7 @@ export_into_on_lanes :: proc(s: ^song.Song, opts: Options, mix: [2][]f32, parts:
 	}, &call)
 }
 
-master_export_on_lanes :: proc(s: ^song.Song, opts: Options, m: Master, sink: Sink, lanes: int) -> analyze.Loudness {
+master_export_on_lanes :: proc(s: ^song.Song, opts: Options, m: Master, sink: Sink, lanes: int, stop: ^bool = nil) -> analyze.Loudness {
 	Call :: struct {
 		s:    ^song.Song,
 		opts: Options,
@@ -170,7 +171,7 @@ master_export_on_lanes :: proc(s: ^song.Song, opts: Options, m: Master, sink: Si
 		if lane, _ := work.lane_here(); lane == 0 {
 			c.loud = loud
 		}
-	}, &call)
+	}, &call, stop)
 	return call.loud
 }
 
@@ -184,6 +185,91 @@ tables_build_on_lanes :: proc(s: ^song.Song, tables: []^Table, lanes: int) {
 		c := (^Call)(data)
 		tables_build(c.s, c.tables)
 	}, &call)
+}
+
+// A stop ends an export on any number of lanes: the sink has had the stream's
+// first chunks, in order, the samples of an export that ran on; a stop
+// before it starts (from an exact seek too) hands on nothing, and a
+// mastered export stops as well.
+@(test)
+test_stop :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	defer virtual.arena_destroy(&arena)
+	s := compose(t, &arena)
+	whole := output_from_song(s, {})
+	defer output_destroy(&whole)
+	Got :: struct {
+		whole:  ^Output,
+		stop:   bool,
+		after:  int, // the chunks it takes before it stops the export
+		took:   int,
+		frames: int,
+		same:   bool,
+	}
+	take :: proc(data: rawptr, at: i64, l, r: []f32, _: [][2][]f32) {
+		g := (^Got)(data)
+		g.same &&= int(at) == g.frames && slice.equal(l, g.whole.left[at:][:len(l)]) && slice.equal(r, g.whole.right[at:][:len(r)])
+		g.frames += len(l)
+		g.took += 1
+		if g.took == g.after {
+			sync.atomic_store(&g.stop, true)
+		}
+	}
+	for lanes in ([]int{1, 2, 6}) {
+		for after in ([]int{0, 1, 3}) {
+			g := Got{whole = &whole, stop = after == 0, after = after, same = true}
+			export_song_on_lanes(s, {}, {&g, take}, lanes, &g.stop)
+			testing.expectf(t, g.same, "on %d lanes, stopped after %d chunks: the samples differ", lanes, after)
+			// a loop that looked before the stop may still take a chunk made
+			// ahead (the ring's at most); before it starts, none
+			testing.expectf(t, after == 0 ? g.took == 0 : g.took >= after && g.took < after + RING && g.frames < whole.frames, "on %d lanes, stopped after %d chunks: took %d (%d frames)", lanes, after, g.took, g.frames)
+		}
+		g := Got{whole = &whole, stop = true, same = true}
+		export_song_on_lanes(s, {from = 7.3}, {&g, take}, lanes, &g.stop)
+		testing.expectf(t, g.took == 0, "on %d lanes, stopped from a seek: took %d", lanes, g.took)
+		master_export_on_lanes(s, {}, .Streaming, {&g, take}, lanes, &g.stop)
+		testing.expectf(t, g.took == 0, "on %d lanes, stopped mastering: took %d", lanes, g.took)
+	}
+}
+
+// An engine a stop cut short seeks where it was before it renders again:
+// what it plays next is the stream's (within an exact seek's difference).
+@(test)
+test_stop_resume :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	defer virtual.arena_destroy(&arena)
+	s := compose(t, &arena)
+	whole := output_from_song(s, {})
+	defer output_destroy(&whole)
+	e: Engine
+	testing.expect(t, engine_init(&e, s))
+	defer engine_destroy(&e)
+	Play :: struct {
+		e:    ^Engine,
+		l, r: []f32,
+	}
+	play := proc(e: ^Engine, n, lanes: int, stopped: bool) -> (l, r: []f32) {
+		p := Play{e, make([]f32, n, context.temp_allocator), make([]f32, n, context.temp_allocator)}
+		stop := stopped
+		work.run_lanes(lanes, proc(data: rawptr) {
+			p := (^Play)(data)
+			engine_process(p.e, p.l, p.r)
+		}, &p, &stop)
+		return p.l, p.r
+	}
+	FIRST :: 300_000 // in section b
+	play(&e, FIRST, 3, false)
+	play(&e, 800, 3, true)
+	testing.expect(t, e.stopped)
+	l, r := play(&e, 4800, 3, false)
+	testing.expect(t, !e.stopped)
+	worst, peak: f32
+	for i in 0 ..< len(l) {
+		at := FIRST + 800 + i
+		worst = max(worst, abs(l[i] - whole.left[at]), abs(r[i] - whole.right[at]))
+		peak = max(peak, abs(whole.left[at]))
+	}
+	testing.expectf(t, peak > 0.01 && worst < 1e-3, "after a stop: differs by %f (peak %f)", worst, peak)
 }
 
 // A range renders the same samples as the whole song does over that range.

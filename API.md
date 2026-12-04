@@ -26,7 +26,11 @@ oksl, oicut and ottis, built the same way:
   `tables_build`, `tables_fill`, `assets.song_load`, `bank_load`, `bank_load_at`); on a
   thread that is no lane they run alone. Every other call, `engine_init` too, is one
   thread's. A walk of the stream is a loop a lane; a load decodes a file a lane, each
-  alone (`work.lane_alone`). An export is that one stream, each chunk handed on as it is made. A track sounding
+  alone (`work.lane_alone`). A stop (`work.stopped`: a `run_lanes` or build's stop) ends
+  them early, every lane together: a render within a node's chunk (the sink has had the
+  chunks before, in order; stats and loudness mean nothing; `master_export` runs no more
+  passes, `tables_build` stamps no versions), a load at the next file. An engine a stop
+  cut short seeks (exact) where it was before it renders again. An export is that one stream, each chunk handed on as it is made. A track sounding
   many voices at once (a dense kit, a held chord's tails) plays in voice groups, nodes of
   the routing side by side (`song.groups`, `GROUP_VOICES` voices each at most; a note's
   group is its place among its track's notes, round), so one heavy track doesn't hold a
