@@ -460,18 +460,21 @@ decode_all :: proc(jobs: []Decode_Job, pool: ^work.Pool) {
 			j.loop_to = frames_at_rate(j.loop_to, j.rate)
 		}
 	}
-	// the files by a shared cursor (their sizes differ), on the host's pool
+	// the files by a shared cursor (their sizes differ), on the host's pool's
+	// lanes
 	Decodes :: struct {
 		jobs: []Decode_Job,
 		next: int,
 		run:  proc(j: ^Decode_Job),
 	}
 	decodes := Decodes{jobs, 0, run}
-	each :: proc(data: rawptr, first, end: int) {
+	each :: proc(data: rawptr, lane, lanes: int) {
 		d := (^Decodes)(data)
-		// a pool may call this for many ranges: the first on a thread takes
-		// files until they run out, and what finds none left makes nothing
-		i := sync.atomic_add(&d.next, 1)
+		// a lane that finds no file left (or a stop) makes no scratch
+		claim :: proc(d: ^Decodes) -> int {
+			return work.stopped() ? len(d.jobs) : sync.atomic_add(&d.next, 1)
+		}
+		i := claim(d)
 		if i >= len(d.jobs) {
 			return
 		}
@@ -480,7 +483,7 @@ decode_all :: proc(jobs: []Decode_Job, pool: ^work.Pool) {
 		defer virtual.arena_destroy(&scratch)
 		context.allocator = virtual.arena_allocator(&scratch)
 		context.temp_allocator = context.allocator
-		for ; i < len(d.jobs); i = sync.atomic_add(&d.next, 1) {
+		for ; i < len(d.jobs); i = claim(d) {
 			if made != nil {
 				d.jobs[i].err = "out of memory"
 				continue
@@ -489,10 +492,12 @@ decode_all :: proc(jobs: []Decode_Job, pool: ^work.Pool) {
 			virtual.arena_free_all(&scratch)
 		}
 	}
-	if pool == nil || len(jobs) <= 1 {
-		each(&decodes, 0, 1)
-	} else {
-		_ = work.run(pool, len(jobs), each, &decodes)
+	work.lanes(pool, len(jobs), each, &decodes)
+	// a stop on the caller's thread leaves the files no lane claimed unread
+	for &j in jobs[min(decodes.next, len(jobs)):] {
+		if j.file >= 0 {
+			j.err = fmt.aprintf("%s wasn't read: stopped", j.name, allocator = runtime.heap_allocator())
+		}
 	}
 }
 

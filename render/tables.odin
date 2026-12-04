@@ -304,31 +304,36 @@ table_stale :: proc(s: ^song.Song, t: ^Table) -> bool {
 // side on the caller's pool (nil: in turn on the caller's thread).
 tables_fill :: proc(s: ^song.Song, tables: []^Table, mix: [2][]f32, parts: [][2][]f32, pool: ^work.Pool = nil) {
 	Fill :: struct {
-		table:  ^Table,
-		source: [2][]f32,
+		table:   ^Table,
+		source:  [2][]f32,
+		version: u32, // the table's once filled
 	}
 	jobs := make([]Fill, len(tables), context.temp_allocator)
 	for t, k in tables {
 		src := mix
-		if stem := stem_from_id(s, t.source); stem != STEM_MIX {
+		stem := stem_from_id(s, t.source)
+		if stem != STEM_MIX {
 			src = stem >= 0 && int(stem) < len(parts) ? parts[stem] : {}
 		}
-		jobs[k] = {t, src}
+		jobs[k] = {t, src, s != nil ? source_version(s, stem) : 1}
 	}
+	// a table's version is its fill's to set, so one a stop leaves unfilled
+	// stays as old as it was
 	run :: proc(j: ^Fill) {
 		table_fill_steps(j.table, 0, max(int), 0, j.source[0], j.source[1])
+		j.table.version = j.version
 	}
 	// the jobs by a shared cursor (their sizes differ: a spectrum's rows cost
-	// more than a level's), a scratch arena each
+	// more than a level's), a scratch arena each, on the caller's pool's lanes
 	Fills :: struct {
 		jobs: []Fill,
 		next: int,
 		run:  proc(j: ^Fill),
 	}
 	fills := Fills{jobs, 0, run}
-	each :: proc(data: rawptr, first, end: int) {
+	each :: proc(data: rawptr, lane, lanes: int) {
 		f := (^Fills)(data)
-		for {
+		for !work.stopped() {
 			i := sync.atomic_add(&f.next, 1)
 			if i >= len(f.jobs) {
 				return
@@ -339,14 +344,7 @@ tables_fill :: proc(s: ^song.Song, tables: []^Table, mix: [2][]f32, parts: [][2]
 			scratch_end(&scratch)
 		}
 	}
-	if pool == nil || len(jobs) <= 1 {
-		each(&fills, 0, 1)
-	} else {
-		_ = work.run(pool, len(jobs), each, &fills)
-	}
-	for t in tables {
-		t.version = s != nil ? source_version(s, stem_from_id(s, t.source)) : 1
-	}
+	work.lanes(pool, len(jobs), each, &fills)
 }
 
 // The samples a row of `t` reads from its step's start.

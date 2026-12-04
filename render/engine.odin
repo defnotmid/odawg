@@ -42,7 +42,6 @@ BLOCK :: 1024 // what a track processes at a time (any size gives the same sampl
 CHUNK_BLOCKS :: 8 // a node's blocks in a row before what it feeds reads them
 CHUNK :: CHUNK_BLOCKS * BLOCK
 RING :: 4 // a node's chunks held at once: how far it may run ahead of the last taken
-MAX_LOOPS :: 33 // a walk's loops at most (a pool's map runs as many as it has threads)
 // A worker's scratch: a track's block, its send, a discard (seeks, mutes), a
 // choked note's.
 SCRATCH :: 8 * BLOCK
@@ -334,9 +333,9 @@ Fx_Run :: struct {
 }
 
 // Sizes the engine for a song and puts it at sample 0: rendering on the
-// caller's thread or, lent, the caller's pool (a map of loops each walk), its
+// caller's thread or, lent, the caller's pool (a loop a lane each walk), its
 // master mastered as `mastering` says (none: the song's own). Don't render
-// from a range the same pool is running.
+// from a lane the same pool is running.
 engine_init :: proc(e: ^Engine, s: ^song.Song, pool: ^work.Pool = nil, mastering := Mastering{}) -> bool {
 	e.song = s
 	e.env = song.voice_env(s)
@@ -503,9 +502,10 @@ engine_init :: proc(e: ^Engine, s: ^song.Song, pool: ^work.Pool = nil, mastering
 	}
 	e.dirty = make([]bool, RING * CHUNK_BLOCKS * len(s.nodes))
 	e.pool = pool
-	// a worker a loop: as many as nodes can run at once, at most the most
-	// threads a pool lends
-	e.workers = make([]Worker, pool != nil ? clamp(len(s.nodes), 1, MAX_LOOPS) : 1)
+	// a worker a lane: as many as nodes can run at once, at most the pool's
+	// lanes as the host's thread counts them (a pool's own threads have no
+	// more; nil: one)
+	e.workers = make([]Worker, clamp(len(s.nodes), 1, work.lane_count(pool)))
 	for &w in e.workers {
 		w.graph = make([]f32, graph_total)
 		w.fx_scratch = new(device.Fx_Scratch)
@@ -1347,12 +1347,11 @@ flow_chunk :: proc(e: ^Engine, w: ^Worker, c: int) {
 	w.master = e.flow.master
 }
 
-// A walk's loops, a range of the pool's map each: the first of its range's
-// worker (the rest are other loops' to run, should the pool run them apart).
+// A walk's loops, one a lane, each on its lane's worker.
 @(private = "file")
-flow_range :: proc(data: rawptr, first, end: int) {
+flow_lane :: proc(data: rawptr, lane, lanes: int) {
 	e := (^Engine)(data)
-	flow_loop(e, &e.workers[first])
+	flow_loop(e, &e.workers[lane])
 }
 
 // Puts the song at sample `at`: every track's notes sounding there are
@@ -1453,7 +1452,7 @@ Walk_Out :: struct {
 // chunk once what feeds it has (a track its voices and chain, a bus its
 // inputs and chain), the master's last (mastered unless `no_master`;
 // `master` false: only the nodes before it, a seek's walk), each chunk handed
-// to `out` as the last node makes it. On the caller's pool, one map of loops.
+// to `out` as the last node makes it. On the caller's pool, a loop a lane.
 @(private = "file")
 walk :: proc(e: ^Engine, n: int, master: bool, out: Walk_Out) {
 	edits_apply(e)
@@ -1485,7 +1484,11 @@ walk :: proc(e: ^Engine, n: int, master: bool, out: Walk_Out) {
 	for k in e.order {
 		flow_try(e, int(k))
 	}
-	_ = work.run(e.pool, len(e.workers), flow_range, e)
+	work.lanes(e.pool, len(e.workers), flow_lane, e)
+	// A stop on the caller's thread starts no more lanes, but a walk doesn't
+	// end halfway: what no lane made, the caller makes (with every lane
+	// returned, worker 0 is free; a whole walk returns here at once).
+	flow_loop(e, &e.workers[0])
 	e.cursor += i64(n)
 }
 

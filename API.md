@@ -21,8 +21,8 @@ oksl, oicut and ottis, built the same way:
   node once what feeds it has, running ahead of the slowest. **odawg owns no threads**:
   the caller lends its one pool, oplat's `work.Pool` (`engine_init(&e, &song,
   pool)`, `Options.pool`, `Bank_Host.pool` for decodes, `tables_build(s, tables, pool)`;
-  nil runs everything on the caller's thread); a walk of the stream is one `run` of the
-  pool. An export is that one stream, each chunk handed on as it is made. A track sounding
+  nil runs everything on the caller's thread); a walk of the stream is one `lanes` call on
+  the pool, a loop a lane. An export is that one stream, each chunk handed on as it is made. A track sounding
   many voices at once (a dense kit, a held chord's tails) plays in voice groups, nodes of
   the routing side by side (`song.groups`, `GROUP_VOICES` voices each at most; a note's
   group is its place among its track's notes, round), so one heavy track doesn't hold a
