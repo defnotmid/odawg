@@ -2169,6 +2169,27 @@ group_seek :: proc(e: ^Engine, w: ^Worker, gi: int, at: i64) {
 	// then that note started (so what it cuts or slides into is cut or slid
 	// into where it was), then all of them up to `input`
 	jump := device.voice_jump(&p, &e.env)
+	// a mono voice's notes slide into one another, what it plays carrying on
+	// (its oscillators' phase, its envelopes): a chain of notes each still
+	// sounding (or within its memory) when the next starts is replayed from
+	// its first, which started fresh
+	from := first
+	if mono {
+		from = first + k
+		reach := input
+		for i := first + k - 1; i >= first; i -= 1 {
+			if !song.note_in_group(t, i32(i), g) {
+				continue
+			}
+			n := note_from_row(s, i)
+			start := base.samples_from_seconds(n.time)
+			tail := i64(math.ceil(f64(device.note_tail(&p, n, &e.env)) * RATE))
+			if reach - start >= tail && reach - start > memory {
+				break
+			}
+			from, reach = i, min(reach, start)
+		}
+	}
 	for i := first; i < first + k; i += 1 {
 		if !song.note_in_group(t, i32(i), g) {
 			continue
@@ -2176,6 +2197,13 @@ group_seek :: proc(e: ^Engine, w: ^Worker, gi: int, at: i64) {
 		e.note_end[i] = min(i64)
 		n := note_from_row(s, i)
 		start := base.samples_from_seconds(n.time)
+		if mono {
+			if i >= from {
+				chase_to(e, w, gi, start, jump)
+				start_note(e, w, gi, i32(i), mono, start)
+			}
+			continue
+		}
 		tail := i64(math.ceil(f64(device.note_tail(&p, n, &e.env)) * RATE))
 		over := input - start >= tail && input - start > memory
 		if over && !group_sounding(e, gi) {

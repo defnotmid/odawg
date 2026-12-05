@@ -272,6 +272,39 @@ test_stop_resume :: proc(t: ^testing.T) {
 	testing.expectf(t, peak > 0.01 && worst < 1e-3, "after a stop: differs by %f (peak %f)", worst, peak)
 }
 
+// A seek into a mono voice's slide plays what the stream does: the notes
+// sliding into the one sounding are replayed from the first (an
+// oscillator's phase carries on through them all), not just those within
+// the voice's memory.
+@(test)
+test_seek_mono :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	defer virtual.arena_destroy(&arena)
+	_ = virtual.arena_init_growing(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	sp := new(spec.Spec)
+	findings := make(base.Findings)
+	testing.expect(t, spec.spec_from_json(`{ bpm: 120, key: "C major", gain_db: 0, sections: [ { name: "a", duration: "4m" } ],
+		parts: { p: { instrument: { mono: true, portamento: 0.03, velocity: "none", nodes: { out: { class: "Osc", wave: "sawtooth" } } },
+			play: [ { range: "a", events: [ { time: 0, note: "C3", duration: 0.55 }, { time: 0.5, note: "D3", duration: 0.55 },
+				{ time: 1, note: "E3", duration: 0.55 }, { time: 1.5, note: "G3", duration: 1 }, { time: 3, note: "C3", duration: 0.5 } ] } ] } } }`, sp, &findings))
+	s := new(song.Song)
+	testing.expect(t, song.song_from_spec(sp, s))
+	for f in s.findings {
+		testing.expectf(t, f.severity != .Error, "%s: %s", f.path, f.message)
+	}
+	whole := output_from_song(s, {})
+	for from in ([]base.Seconds{1.8, 2.2, 3.2}) {
+		cut := output_from_song(s, {from = from, to = 4})
+		offset := int(base.samples_from_seconds(from))
+		diff: f32
+		for v, i in cut.left {
+			diff = max(diff, abs(v - whole.left[offset + i]), abs(cut.right[i] - whole.right[offset + i]))
+		}
+		testing.expectf(t, diff == 0, "from %v s it differs by %g", from, diff)
+	}
+}
+
 // A range renders the same samples as the whole song does over that range.
 @(test)
 test_range :: proc(t: ^testing.T) {
